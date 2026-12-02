@@ -2,9 +2,9 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { readFile } from "node:fs/promises";
 import { createD1TestClient } from "../../src/server/d1/testing.ts";
-import { SchedulerStore } from "./store.ts";
+import { GMAIL_OUTAGE_THRESHOLD_MS, SchedulerStore } from "./store.ts";
 import { createTask, taskScope, type SchedulerTask, type SchedulerMessage } from "./jobs.ts";
-import { consumeMessage, type SchedulerEnvironment } from "./worker.ts";
+import { consumeMessage, gmailScanSince, type SchedulerEnvironment } from "./worker.ts";
 
 const NOW = 1_790_000_000_000;
 interface DeliveryOutcome {
@@ -361,10 +361,54 @@ test("full scheduler bundle runs in workerd with authenticated disabled health a
   }
 });
 
-test("Gmail alerts only after three failed executions and an uncertain alert outcome retains its reservation", async () => {
+test("Gmail polling overlaps the last complete slot, covers outages and rechecks 30 days at midnight UTC", async () => {
   const f = await fixture();
   try {
     await f.enable();
+    const day = 86_400_000;
+    const midnight = Date.UTC(2026, 11, 2);
+    const scheduledAt = midnight + day / 2;
+    const task = { kind: "gmail", version: 1, id: "gmail-poll", scheduledAt } as const;
+    assert.equal(await gmailScanSince(task, f.store), scheduledAt - 30 * day);
+    async function complete(scheduled: number, finished: number, hasMore: boolean) {
+      const input = { id: String(scheduled), kind: "gmail", scope: "gmail", scheduledAt: scheduled };
+      const claim = await f.store.claim(input, finished - 1000);
+      assert.ok(claim.status === "claimed");
+      assert.equal(await f.store.complete(input.id, "gmail", claim.token, { hasMore }, finished), true);
+    }
+    const lastScan = midnight - 2 * day;
+    await complete(lastScan, lastScan + 2000, false);
+    await complete(midnight, midnight + 1000, true);
+    await complete(scheduledAt - 900_000, scheduledAt + 1000, false);
+    assert.equal(await gmailScanSince(task, f.store), lastScan - day);
+    assert.equal(await gmailScanSince({ ...task, scheduledAt: midnight }, f.store), midnight - 30 * day);
+    const nextSlot = scheduledAt + 900_000;
+    assert.equal(await gmailScanSince({ ...task, scheduledAt: nextSlot }, f.store), scheduledAt - 900_000 - day);
+    const cursor = {
+      version: 1,
+      mailbox: "INBOX",
+      scanSince: midnight - 10 * day,
+      uidValidity: "1",
+      upperUid: 9,
+      afterUid: 4,
+    } as const;
+    assert.equal(await gmailScanSince({ ...task, cursor }, f.store), cursor.scanSince);
+    const afterLongOutage = scheduledAt + 35 * day;
+    assert.equal(await gmailScanSince({ ...task, scheduledAt: afterLongOutage }, f.store), afterLongOutage - 30 * day);
+  } finally {
+    await f.dispose();
+  }
+});
+
+test("Gmail alerts only after three failed executions during an outage and retains an uncertain alert reservation", async () => {
+  const f = await fixture();
+  try {
+    await f.enable();
+    const baseline = NOW - GMAIL_OUTAGE_THRESHOLD_MS - 2000;
+    const prior = { id: "previous-completed-scan", kind: "gmail", scope: "gmail", scheduledAt: baseline };
+    const claim = await f.store.claim(prior, baseline);
+    assert.ok(claim.status === "claimed");
+    await f.store.complete(prior.id, "gmail", claim.token, { hasMore: false }, baseline + 1000);
     const task = await createTask({ kind: "gmail", scheduledAt: NOW });
     const alerts: string[] = [];
     const dependencies = {

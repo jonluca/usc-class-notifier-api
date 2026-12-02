@@ -4,7 +4,8 @@ import type { D1Executor } from "../../src/server/d1/executor.ts";
 
 export const SCHEDULER_LEASE_MS = 20 * 60 * 1000;
 export const SCHEDULER_RETENTION_MS = 14 * 24 * 60 * 60 * 1000;
-export const GMAIL_ALERT_COOLDOWN_MS = 60 * 60 * 1000;
+export const GMAIL_OUTAGE_THRESHOLD_MS = 60 * 60 * 1000;
+const completedGmailScan = "kind = 'gmail' AND status = 'completed' AND json_type(summaryJSON, '$.hasMore') = 'false'";
 const epoch = z.number().int().nonnegative().safe();
 const identity = z.string().min(1).max(256);
 const claimSchema = z.object({ id: identity, kind: identity, scope: identity, scheduledAt: epoch }).strict();
@@ -34,6 +35,17 @@ const runSchema = z.object({
 /** Atomic native-D1 state transitions; never retry an ambiguous write response here. */
 export class SchedulerStore {
   constructor(private readonly executor: D1Executor) {}
+
+  async lastCompletedGmailSlot(scheduledAt: number): Promise<number | null> {
+    epoch.parse(scheduledAt);
+    // Use only coverage that was already complete when this slot began.
+    const rows = await this.executor.query<{ scheduledAt: number }>(
+      `SELECT scheduledAt FROM SchedulerRun WHERE ${completedGmailScan}
+        AND scheduledAt < ? AND finishedAt <= ? ORDER BY scheduledAt DESC LIMIT 1`,
+      [scheduledAt, scheduledAt],
+    );
+    return rows[0]?.scheduledAt ?? null;
+  }
 
   async isEnabled(): Promise<boolean> {
     const rows = await this.executor.query<{ enabled: number }>(
@@ -139,21 +151,29 @@ export class SchedulerStore {
     return result[0]?.results.length === 1;
   }
 
-  /** Reserve exhausted Gmail alerts atomically across jobs, including uncertain send outcomes. */
+  /** Reserve one alert per sustained outage. Only a fully scanned slot can re-arm it. */
   async claimAlert(id: string, now = Date.now()): Promise<boolean> {
     identity.parse(id);
     epoch.parse(now);
     const result = await this.executor.query<{ id: string }>(
-      `UPDATE SchedulerRun SET alerted = 1,
+      `WITH recovery AS (
+          SELECT COALESCE(MAX(scheduledAt), -1) AS slot, MAX(finishedAt) AS lastSuccess
+          FROM SchedulerRun WHERE ${completedGmailScan}
+        )
+        UPDATE SchedulerRun AS failed SET alerted = 1,
           summaryJSON = json_set(COALESCE(summaryJSON, '{}'), '$.alertReservedAt', ?)
         WHERE id = ? AND kind = 'gmail' AND alerted = 0 AND status = 'failed' AND attempts >= 3
+          AND scheduledAt > (SELECT slot FROM recovery)
+          AND COALESCE(
+            (SELECT lastSuccess FROM recovery),
+            (SELECT MIN(finishedAt) FROM SchedulerRun WHERE kind = 'gmail' AND status = 'failed')
+          ) <= failed.finishedAt - ?
           AND NOT EXISTS (
             SELECT 1 FROM SchedulerRun
-            WHERE kind = 'gmail' AND alerted = 1
-              AND COALESCE(json_extract(summaryJSON, '$.alertReservedAt'), finishedAt, startedAt) > ?
+            WHERE kind = 'gmail' AND alerted = 1 AND scheduledAt > (SELECT slot FROM recovery)
           )
         RETURNING id`,
-      [now, id, now - GMAIL_ALERT_COOLDOWN_MS],
+      [now, id, GMAIL_OUTAGE_THRESHOLD_MS],
     );
     return result.length === 1;
   }
@@ -228,7 +248,13 @@ export class SchedulerStore {
         params: [now, now],
       },
       { sql: "DELETE FROM SchedulerLease WHERE expiresAt <= ?", params: [now] },
-      { sql: "DELETE FROM SchedulerRun WHERE scheduledAt < ? AND status <> 'running'", params: [before] },
+      {
+        // Keep the latest full scan and reservation across retention, even for multi-week outages.
+        sql: `DELETE FROM SchedulerRun WHERE scheduledAt < ? AND status <> 'running'
+          AND id NOT IN (SELECT id FROM SchedulerRun WHERE ${completedGmailScan} ORDER BY scheduledAt DESC, finishedAt DESC LIMIT 1)
+          AND id NOT IN (SELECT id FROM SchedulerRun WHERE kind = 'gmail' AND alerted = 1 ORDER BY scheduledAt DESC LIMIT 1)`,
+        params: [before],
+      },
     ]);
     return result[2]?.meta.changes ?? 0;
   }

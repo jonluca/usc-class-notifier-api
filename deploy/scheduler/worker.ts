@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { GmailVenmoImapClient } from "../../jobs/venmoGmail/gmailClient.ts";
-import { GmailPageError } from "../../jobs/venmoGmail/gmailPagination.ts";
+import { GMAIL_LOOKBACK_MS, GmailPageError } from "../../jobs/venmoGmail/gmailPagination.ts";
 import {
   getAvailabilityDepartments,
   getCatalogDepartments,
@@ -96,7 +96,23 @@ export interface TaskResult {
   summary: SchedulerSummary;
   continuation?: SchedulerTask;
 }
-export async function executeTask(task: SchedulerTask): Promise<TaskResult> {
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+export async function gmailScanSince(task: Extract<SchedulerTask, { kind: "gmail" }>, store: SchedulerStore) {
+  if (task.cursor) {
+    return task.cursor.scanSince;
+  }
+  const fullWindowStart = Math.max(0, task.scheduledAt - GMAIL_LOOKBACK_MS);
+  // The midnight UTC slot rechecks historical receipts, including late mailbox imports.
+  if (task.scheduledAt % DAY_MS === 0) {
+    return fullWindowStart;
+  }
+  const previous = await store.lastCompletedGmailSlot(task.scheduledAt);
+  // Overlap a day for IMAP's date granularity and for receipts that reach us before the watch row.
+  return previous === null ? fullWindowStart : Math.max(fullWindowStart, previous - DAY_MS);
+}
+
+export async function executeTask(task: SchedulerTask, store: SchedulerStore): Promise<TaskResult> {
   if (task.kind === "catalog") {
     return { summary: await refreshCatalogDepartment(task.department, task.semester, { capturedAt: task.capturedAt }) };
   }
@@ -125,8 +141,9 @@ export async function executeTask(task: SchedulerTask): Promise<TaskResult> {
     return result;
   }
   if (task.kind === "gmail") {
-    const page = await new GmailVenmoImapClient().checkPage({ cursor: task.cursor, pageSize: 100 });
-    const result: TaskResult = { summary: { ...page.summary, hasMore: Boolean(page.nextCursor) } };
+    const scanSince = await gmailScanSince(task, store);
+    const page = await new GmailVenmoImapClient().checkPage({ cursor: task.cursor, scanSince });
+    const result: TaskResult = { summary: { ...page.summary, scanSince, hasMore: Boolean(page.nextCursor) } };
     if (page.nextCursor) {
       result.continuation = await createTask({
         kind: task.kind,
@@ -155,7 +172,7 @@ async function alertGmailFailure(code: string): Promise<void> {
   }
   await sendMessage({
     to: destination,
-    message: `USC payment inbox check failed after 3 attempts (${code}). Scheduled checks continue every 15 minutes.`,
+    message: `USC payment inbox checks have been failing for at least an hour (${code}). Checks continue every 15 minutes.`,
   });
 }
 
@@ -199,7 +216,7 @@ export async function consumeMessage(
   }
   const started = now();
   try {
-    const result = await (dependencies.execute ?? executeTask)(task);
+    const result = await (dependencies.execute ?? executeTask)(task, store);
     // Publish before completion: a lost queue response can duplicate a continuation,
     // but its deterministic ID and durable claim prevent repeated completed work.
     if (result.continuation) {

@@ -8,6 +8,7 @@ import {
   fetchGmailPage,
   gmailImapOptions,
   GMAIL_MESSAGE_BYTES,
+  GMAIL_PAGE_BYTES,
   GmailPageError,
   type GmailImapSession,
 } from "./gmailPagination";
@@ -76,22 +77,31 @@ export class GmailFixture implements GmailImapSession {
   }
   async *fetch(range: MessageRange, query: FetchQueryObject, options: FetchOptions) {
     assert.equal(options.uid, true);
-    assert.equal(query.source, undefined);
-    assert.equal(query.size, true);
-    assert.equal(query.envelope, undefined);
     assert.ok(Array.isArray(range));
     this.fetchCalls.push({ range, query, options });
-    for (const item of this.messages.filter((item) => range.includes(item.uid))) {
-      const { source: _source, envelope: _envelope, ...metadata } = item;
-      yield metadata;
+    const messages = this.messages.filter((item) => range.includes(item.uid));
+    if (query.source) {
+      assert.equal(query.envelope, true);
+      assert.ok(query.source !== true);
+      const { start, maxLength } = query.source;
+      assert.equal(start, 0);
+      assert.ok(maxLength && maxLength <= GMAIL_MESSAGE_BYTES + 1);
+      assert.ok(maxLength * range.length <= GMAIL_PAGE_BYTES);
+      for (const item of this.bodyResponses(messages)) {
+        this.bodyFetches.push(item.uid);
+        yield { ...item, source: item.source?.subarray(0, maxLength) };
+      }
+    } else {
+      assert.equal(query.size, true);
+      assert.equal(query.envelope, undefined);
+      for (const item of messages) {
+        const { source: _source, envelope: _envelope, ...metadata } = item;
+        yield metadata;
+      }
     }
   }
-  async fetchOne(uid: string, query: FetchQueryObject, options: FetchOptions) {
-    assert.equal(options.uid, true);
-    assert.equal(query.envelope, true);
-    assert.deepEqual(query.source, { start: 0, maxLength: GMAIL_MESSAGE_BYTES + 1 });
-    this.bodyFetches.push(Number(uid));
-    return this.messages.find((item) => item.uid === Number(uid)) ?? false;
+  bodyResponses(messages: FetchMessageObject[]) {
+    return messages;
   }
   on() {
     this.listeners++;
@@ -123,6 +133,39 @@ test("UID pages pin window/high-water mark, exclude new arrivals and survive seq
   assert.equal(next.nextCursor, null);
   assert.equal(first.loggedOut, 1);
   assert.equal(second.loggedOut, 1);
+});
+
+test("batches body FETCHes and returns receipts in UID order across out-of-order replies and unsolicited flag updates", async () => {
+  const items = Array.from({ length: 100 }, (_, index) => message(index + 1, String(12000000 + index)));
+  const client = new GmailFixture(items);
+  client.bodyResponses = (messages) => [{ uid: 9999, seq: 400, flags: new Set(["\\Seen"]) }, ...messages.reverse()];
+  const page = await fetchGmailPage(client, {}, now);
+  const bodyCalls = client.fetchCalls.filter((call) => call.query.source);
+  assert.deepEqual(
+    bodyCalls.map((call) => {
+      assert.ok(Array.isArray(call.range));
+      return call.range.length;
+    }),
+    [20, 20, 20, 20, 20],
+  );
+  assert.deepEqual(
+    page.receipts.map((receipt) => receipt.paidId),
+    items.map((_, index) => String(12000000 + index)),
+  );
+  assert.equal(page.summary.scannedMessages, 100);
+  assert.equal(page.nextCursor, null);
+});
+
+test("incomplete, duplicate and unsolicited bodies fail the whole page", async () => {
+  for (const replies of [
+    (messages: FetchMessageObject[]) => messages.slice(1),
+    (messages: FetchMessageObject[]) => [...messages, messages[0]!],
+    (messages: FetchMessageObject[]) => [...messages, message(999)],
+  ]) {
+    const client = new GmailFixture([message(11), message(12)]);
+    client.bodyResponses = replies;
+    await assert.rejects(fetchGmailPage(client, {}, now), /message_unavailable/);
+  }
 });
 
 test("real MIME parsing retains receipt authentication and amount/reference rules", async () => {
@@ -196,6 +239,25 @@ test("oversized or truncated messages fail before cursor advancement; oversized 
   const truncated = message(12);
   truncated.size = truncated.size! + 1;
   await assert.rejects(fetchGmailPage(new GmailFixture([truncated]), {}, now), /source_size_mismatch/);
+});
+
+test("an understated IMAP size cannot make a truncated prefix appear to be the complete message", async () => {
+  const item = message(11);
+  item.size = item.source!.length - 8;
+  await assert.rejects(fetchGmailPage(new GmailFixture([item]), {}, now), /source_size_mismatch/);
+});
+
+test("a large message splits the body batch even when the page has room for every message", async () => {
+  const source = receiptSource("12345678", true, "x".repeat(3 * 1024 * 1024));
+  const large = { ...message(12), source, size: source.length };
+  const client = new GmailFixture([message(11), large, message(13)]);
+  const page = await fetchGmailPage(client, {}, now);
+  assert.deepEqual(
+    client.fetchCalls.filter((call) => call.query.source).map((call) => call.range),
+    [[11, 12], [13]],
+  );
+  assert.equal(page.summary.scannedMessages, 3);
+  assert.equal(page.nextCursor, null);
 });
 
 test("page byte budget returns a continuation without dropping the deferred message", async () => {

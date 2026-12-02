@@ -16,7 +16,8 @@ export const GMAIL_MESSAGE_BYTES = 4 * 1024 * 1024;
 export const GMAIL_PAGE_BYTES = 8 * 1024 * 1024;
 export const GMAIL_PAGE_TIMEOUT_MS = 120_000;
 const MAX_UID = 4_294_967_295;
-const WINDOW_MS = 30 * 24 * 60 * 60 * 1000;
+const GMAIL_BODY_BATCH_SIZE = 20;
+export const GMAIL_LOOKBACK_MS = 30 * 24 * 60 * 60 * 1000;
 const mailboxSchema = z.enum(["[Gmail]/All Mail", "INBOX"]);
 export const gmailCursorSchema = z
   .object({
@@ -58,7 +59,6 @@ export interface GmailImapSession {
   ): Promise<{ path: string; uidValidity: bigint; uidNext: number }>;
   search(query: SearchObject, options: { uid: true }): Promise<number[] | false | undefined>;
   fetch(range: MessageRange, query: FetchQueryObject, options: FetchOptions): AsyncIterable<FetchMessageObject>;
-  fetchOne(uid: string, query: FetchQueryObject, options: FetchOptions): Promise<FetchMessageObject | false>;
   on(event: "error", listener: (error: Error) => void): void;
   logout(): Promise<void>;
   close(): void;
@@ -123,6 +123,43 @@ async function bounded<T>(run: () => Promise<T>, milliseconds: number, expire: (
 }
 const missingMailbox = z.object({ serverResponseCode: z.literal("NONEXISTENT") });
 
+interface MessageMetadata {
+  size: number;
+  internalDate: Date;
+}
+
+function* planBodyFetches(selected: number[], metadata: Map<number, MessageMetadata>) {
+  let pageBytes = 0;
+  let uids: number[] = [];
+  let maxLength = 0;
+  for (const uid of selected) {
+    const message = metadata.get(uid);
+    if (!message) {
+      throw new GmailPageError("message_unavailable");
+    }
+    if (message.size > GMAIL_MESSAGE_BYTES) {
+      throw new GmailPageError("message_too_large");
+    }
+    if (pageBytes + message.size > GMAIL_PAGE_BYTES) {
+      break; // Leave this UID for the next page.
+    }
+    // One partial length applies to every UID in an IMAP FETCH. Request one extra
+    // byte to detect an understated size, and cap even the worst-case batch.
+    const length = message.size + 1;
+    if (uids.length >= GMAIL_BODY_BATCH_SIZE || (uids.length + 1) * Math.max(maxLength, length) > GMAIL_PAGE_BYTES) {
+      yield { uids, maxLength };
+      uids = [];
+      maxLength = 0;
+    }
+    uids.push(uid);
+    maxLength = Math.max(maxLength, length);
+    pageBytes += message.size;
+  }
+  if (uids.length) {
+    yield { uids, maxLength };
+  }
+}
+
 async function readPage(client: GmailImapSession, options: GmailPageOptions, now: number): Promise<GmailPageResult> {
   const parsedCursor = options.cursor ? gmailCursorSchema.safeParse(options.cursor) : null;
   if (parsedCursor && !parsedCursor.success) {
@@ -130,7 +167,7 @@ async function readPage(client: GmailImapSession, options: GmailPageOptions, now
   }
   const previous = parsedCursor?.data;
   const pageSize = options.pageSize ?? GMAIL_PAGE_SIZE;
-  const scanSince = previous?.scanSince ?? options.scanSince ?? now - WINDOW_MS;
+  const scanSince = previous?.scanSince ?? options.scanSince ?? now - GMAIL_LOOKBACK_MS;
   if (
     !Number.isSafeInteger(pageSize) ||
     pageSize < 1 ||
@@ -197,83 +234,87 @@ async function readPage(client: GmailImapSession, options: GmailPageOptions, now
     return { receipts: [], summary, nextCursor: null };
   }
   const selected = uids.slice(0, pageSize);
-  const metadata = new Map<number, FetchMessageObject>();
+  const metadata = new Map<number, MessageMetadata>();
   // Finish this iterator before issuing another IMAP command (ImapFlow forbids nested FETCH).
   for await (const message of client.fetch(selected, { uid: true, size: true, internalDate: true }, { uid: true })) {
-    if (!selected.includes(message.uid) || metadata.has(message.uid)) {
-      throw new GmailPageError("message_unavailable");
+    // A server may interleave unsolicited flag updates with solicited UID FETCH rows.
+    if (message.flags && message.size === undefined && message.internalDate === undefined) {
+      continue;
     }
-    metadata.set(message.uid, message);
-  }
-  const receipts: PaymentReceiptReference[] = [];
-  let afterUid = state.afterUid;
-  for (const uid of selected) {
-    const message = metadata.get(uid);
     if (
-      !message ||
+      !selected.includes(message.uid) ||
+      metadata.has(message.uid) ||
+      !message.size ||
       !Number.isSafeInteger(message.size) ||
-      message.size! <= 0 ||
+      message.size <= 0 ||
       !(message.internalDate instanceof Date) ||
       !Number.isFinite(message.internalDate.getTime())
     ) {
       throw new GmailPageError("message_unavailable");
     }
-    if (message.size! > GMAIL_MESSAGE_BYTES) {
-      throw new GmailPageError("message_too_large");
+    metadata.set(message.uid, { size: message.size, internalDate: message.internalDate });
+  }
+  const receiptsByUid = new Map<number, PaymentReceiptReference>();
+  let afterUid = state.afterUid;
+  for (const batch of planBodyFetches(selected, metadata)) {
+    const pending = new Set(batch.uids);
+    const query = { uid: true, envelope: true, source: { start: 0, maxLength: batch.maxLength } };
+    for await (const body of client.fetch(batch.uids, query, { uid: true })) {
+      if (body.flags && body.source === undefined) {
+        continue;
+      }
+      const uid = body.uid;
+      if (!pending.delete(uid) || !body.source) {
+        throw new GmailPageError("message_unavailable");
+      }
+      const message = metadata.get(uid)!;
+      if (body.source.length > GMAIL_MESSAGE_BYTES) {
+        throw new GmailPageError("message_too_large");
+      }
+      if (body.source.length !== message.size) {
+        throw new GmailPageError("source_size_mismatch");
+      }
+      const parsed = await simpleParser(body.source, { skipHtmlToText: true, skipTextToHtml: true });
+      const classification = classifyReceipt({
+        receiptKey: `uid:${uid}`,
+        internalDate: message.internalDate,
+        subject: parsed.subject ?? body.envelope?.subject ?? "",
+        fromAddresses:
+          parsed.from?.value.flatMap((entry) =>
+            entry.address
+              ? [entry.address]
+              : (entry.group ?? []).flatMap((member) => (member.address ? [member.address] : [])),
+          ) ?? [],
+        authenticationHeaders: parsed.headerLines
+          .filter((header) => header.key.toLowerCase() === "authentication-results")
+          .map((header) => header.line),
+        plaintext: parsed.text,
+        html: parsed.html === false ? undefined : parsed.html,
+      });
+      const paidId = selectSinglePaymentReference(classification.paidIds);
+      if (classification.status === "genuine_single_id" && paidId && classification.internalDate) {
+        receiptsByUid.set(uid, { paidId, receivedAt: classification.internalDate });
+        summary.genuineReceipts++;
+      } else if (classification.status === "genuine_multiple_ids") {
+        summary.ambiguousReceipts++;
+      } else if (
+        classification.status === "authentication_failed" ||
+        classification.status === "authentication_unknown"
+      ) {
+        summary.unauthenticatedReceipts++;
+      } else {
+        summary.otherMessages++;
+      }
+      summary.scannedMessages++;
+      summary.sourceBytes += body.source.length;
     }
-    if (summary.sourceBytes + message.size! > GMAIL_PAGE_BYTES) {
-      break; // No cursor advance over the deferred message.
-    }
-    const body = await client.fetchOne(
-      String(uid),
-      // Fetch the envelope only with this bounded message, not for the whole page.
-      { uid: true, envelope: true, source: { start: 0, maxLength: GMAIL_MESSAGE_BYTES + 1 } },
-      { uid: true },
-    );
-    if (!body || body.uid !== uid || !body.source) {
+    if (pending.size) {
       throw new GmailPageError("message_unavailable");
     }
-    if (body.source.length > GMAIL_MESSAGE_BYTES) {
-      throw new GmailPageError("message_too_large");
-    }
-    if (body.source.length !== message.size) {
-      throw new GmailPageError("source_size_mismatch");
-    }
-    const parsed = await simpleParser(body.source, { skipHtmlToText: true, skipTextToHtml: true });
-    const classification = classifyReceipt({
-      receiptKey: `uid:${uid}`,
-      internalDate: message.internalDate,
-      subject: parsed.subject ?? body.envelope?.subject ?? "",
-      fromAddresses:
-        parsed.from?.value.flatMap((entry) =>
-          entry.address
-            ? [entry.address]
-            : (entry.group ?? []).flatMap((member) => (member.address ? [member.address] : [])),
-        ) ?? [],
-      authenticationHeaders: parsed.headerLines
-        .filter((header) => header.key.toLowerCase() === "authentication-results")
-        .map((header) => header.line),
-      plaintext: parsed.text,
-      html: parsed.html === false ? undefined : parsed.html,
-    });
-    const paidId = selectSinglePaymentReference(classification.paidIds);
-    if (classification.status === "genuine_single_id" && paidId && classification.internalDate) {
-      receipts.push({ paidId, receivedAt: classification.internalDate });
-      summary.genuineReceipts++;
-    } else if (classification.status === "genuine_multiple_ids") {
-      summary.ambiguousReceipts++;
-    } else if (
-      classification.status === "authentication_failed" ||
-      classification.status === "authentication_unknown"
-    ) {
-      summary.unauthenticatedReceipts++;
-    } else {
-      summary.otherMessages++;
-    }
-    summary.scannedMessages++;
-    summary.sourceBytes += body.source.length;
-    afterUid = uid;
+    afterUid = batch.uids[batch.uids.length - 1]!;
   }
+  // IMAP may send complete responses out of UID order. Preserve stable receipt order.
+  const receipts = selected.flatMap((uid) => receiptsByUid.get(uid) ?? []);
   return { receipts, summary, nextCursor: summary.scannedMessages === uids.length ? null : { ...state, afterUid } };
 }
 

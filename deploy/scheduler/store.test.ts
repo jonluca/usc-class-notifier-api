@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { readFile } from "node:fs/promises";
 import { createD1TestClient } from "../../src/server/d1/testing.ts";
-import { SchedulerStore, SCHEDULER_LEASE_MS, SCHEDULER_RETENTION_MS, GMAIL_ALERT_COOLDOWN_MS } from "./store.ts";
+import { SchedulerStore, SCHEDULER_LEASE_MS, SCHEDULER_RETENTION_MS, GMAIL_OUTAGE_THRESHOLD_MS } from "./store.ts";
 
 async function fixture() {
   const local = await createD1TestClient();
@@ -185,86 +185,123 @@ test("pruning keeps fourteen days and all active leases, while cleaning old dead
   }
 });
 
-test("alert reservation requires an exhausted failed Gmail run and survives uncertain sends", async () => {
+async function recordGmail(
+  store: SchedulerStore,
+  id: string,
+  scheduledAt: number,
+  result: "exhausted" | "full" | "partial",
+  finishedAt = scheduledAt,
+) {
+  const task = { kind: "gmail", scope: "gmail", id, scheduledAt };
+  const attempts = result === "exhausted" ? 3 : 1;
+  for (let i = 0; i < attempts; i++) {
+    const claim = await store.claim(task, finishedAt);
+    assert.ok(claim.status === "claimed");
+    if (result === "exhausted") {
+      assert.ok(await store.fail(id, task.scope, claim.token, "gmail_page_timeout", finishedAt));
+    } else {
+      assert.ok(await store.complete(id, task.scope, claim.token, { hasMore: result === "partial" }, finishedAt));
+    }
+  }
+}
+
+test("alert reservation requires an exhausted, owned Gmail failure and survives uncertain sends", async () => {
   const f = await fixture();
   try {
     await f.enable();
-    const gmail = { id: "gmail-retries", kind: "gmail", scope: "gmail", scheduledAt: 1000 };
+    const now = 1000 + GMAIL_OUTAGE_THRESHOLD_MS;
+    await recordGmail(f.store, "last-full-scan", 1000, "full");
+    const gmail = { id: "gmail-retries", kind: "gmail", scope: "gmail", scheduledAt: now };
     for (const attempt of [1, 2, 3]) {
-      const claim = await f.store.claim(gmail, 1000);
+      const claim = await f.store.claim(gmail, now);
       assert.ok(claim.status === "claimed");
       assert.equal(claim.attempts, attempt);
-      assert.equal(await f.store.claimAlert(gmail.id, 1000), false, "running attempts cannot alert");
-      await f.store.fail(gmail.id, gmail.scope, claim.token, "gmail_page_timeout", 1000);
+      assert.equal(await f.store.claimAlert(gmail.id, now), false, "running attempts cannot alert");
+      await f.store.fail(gmail.id, gmail.scope, claim.token, "gmail_page_timeout", now);
       if (attempt < 3) {
-        assert.equal(await f.store.claimAlert(gmail.id, 1000), false, "retries must finish before alerting");
+        assert.equal(await f.store.claimAlert(gmail.id, now), false, "retries must finish before alerting");
       }
     }
-    const reservations = await Promise.all(Array.from({ length: 8 }, () => f.store.claimAlert(gmail.id, 1000)));
+    const reservations = await Promise.all(Array.from({ length: 8 }, () => f.store.claimAlert(gmail.id, now)));
     assert.equal(reservations.filter(Boolean).length, 1);
-    assert.equal(await f.store.claimAlert(gmail.id, 1000 + GMAIL_ALERT_COOLDOWN_MS), false);
-    assert.equal((await f.store.health(1000)).kinds[0]?.latest.alerted, 1);
+    assert.equal(await f.store.claimAlert(gmail.id, now + GMAIL_OUTAGE_THRESHOLD_MS), false);
+    assert.deepEqual((await f.store.health(now)).kinds[0]?.latest.summary, { alertReservedAt: now });
 
-    const recovered = { ...gmail, id: "completed-without-alert" };
-    for (const _attempt of [1, 2]) {
-      const retry = await f.store.claim(recovered, 1001);
-      assert.ok(retry.status === "claimed");
-      await f.store.fail(recovered.id, recovered.scope, retry.token, "gmail_page_timeout", 1001);
-    }
-    const recovery = await f.store.claim(recovered, 1001);
-    assert.ok(recovery.status === "claimed");
-    assert.equal(recovery.attempts, 3);
-    await f.store.complete(recovered.id, recovered.scope, recovery.token, {}, 1002);
-    assert.equal(await f.store.claimAlert(recovered.id, 1002 + GMAIL_ALERT_COOLDOWN_MS), false);
-
-    for (const attempt of [1, 2, 3]) {
-      const claim = await f.store.claim(job, 1003);
+    for (let i = 0; i < 3; i++) {
+      const claim = await f.store.claim(job, now);
       assert.ok(claim.status === "claimed");
-      assert.equal(claim.attempts, attempt);
-      await f.store.fail(job.id, job.scope, claim.token, "job_failed", 1003);
+      await f.store.fail(job.id, job.scope, claim.token, "job_failed", now);
     }
-    assert.equal(await f.store.claimAlert(job.id, 1003 + GMAIL_ALERT_COOLDOWN_MS), false);
-    assert.equal(await f.store.claimAlert("missing-run", 1003), false);
+    assert.equal(await f.store.claimAlert(job.id, now), false);
+    assert.equal(await f.store.claimAlert("missing-run", now), false);
   } finally {
     await f.dispose();
   }
 });
 
-test("Gmail alert cooldown is atomic across tasks and uses execution time for backlogged jobs", async () => {
+test("cold start measures the outage from observed failures and reserves once across jobs", async () => {
   const f = await fixture();
   try {
     await f.enable();
     const now = 100_000_000;
-    const exhaust = async (id: string, finishedAt: number) => {
-      const gmail = { id, kind: "gmail", scope: "gmail", scheduledAt: now - 86_400_000 };
-      for (const _attempt of [1, 2, 3]) {
-        const claim = await f.store.claim(gmail, finishedAt);
-        assert.ok(claim.status === "claimed");
-        await f.store.fail(id, gmail.scope, claim.token, "gmail_page_timeout", finishedAt);
-      }
-    };
-    await exhaust("first-page", now);
-    assert.equal(await f.store.claimAlert("first-page", now), true);
-    await exhaust("next-page", now + 15 * 60 * 1000);
-    assert.equal(await f.store.claimAlert("next-page", now + GMAIL_ALERT_COOLDOWN_MS - 1), false);
-
-    const expiresAt = now + GMAIL_ALERT_COOLDOWN_MS;
-    await exhaust("next-scan", expiresAt);
+    const threshold = GMAIL_OUTAGE_THRESHOLD_MS;
+    await recordGmail(f.store, "backlogged", now - threshold * 2, "exhausted", now);
+    assert.equal(await f.store.claimAlert("backlogged", now), false, "backlog age is not observed downtime");
+    await recordGmail(f.store, "recent", now + threshold - 1, "exhausted");
+    assert.equal(await f.store.claimAlert("recent", now + threshold - 1), false);
+    await recordGmail(f.store, "first-eligible", now + threshold, "exhausted");
+    await recordGmail(f.store, "also-eligible", now + threshold + 1, "exhausted");
     const reservations = await Promise.all([
-      f.store.claimAlert("next-page", expiresAt),
-      f.store.claimAlert("next-scan", expiresAt),
+      f.store.claimAlert("first-eligible", now + threshold + 1),
+      f.store.claimAlert("also-eligible", now + threshold + 1),
     ]);
     assert.equal(reservations.filter(Boolean).length, 1);
-    const winner = reservations[0] ? "next-page" : "next-scan";
-    const waiting = reservations[0] ? "next-scan" : "next-page";
-    const reservation = await f.executor.query<{ summaryJSON: string; finishedAt: number }>(
-      "SELECT summaryJSON, finishedAt FROM SchedulerRun WHERE id = ?",
-      [winner],
-    );
-    assert.deepEqual(JSON.parse(reservation[0]!.summaryJSON), { alertReservedAt: expiresAt });
-    assert.equal(reservation[0]!.finishedAt, winner === "next-page" ? now + 15 * 60 * 1000 : expiresAt);
-    assert.equal(await f.store.claimAlert(waiting, expiresAt + GMAIL_ALERT_COOLDOWN_MS - 1), false);
-    assert.equal(await f.store.claimAlert(waiting, expiresAt + GMAIL_ALERT_COOLDOWN_MS), true);
+  } finally {
+    await f.dispose();
+  }
+});
+
+test("isolated and superseded failures stay quiet, and only a full scan re-arms outage alerts", async () => {
+  const f = await fixture();
+  try {
+    await f.enable();
+    const hour = GMAIL_OUTAGE_THRESHOLD_MS;
+    await recordGmail(f.store, "full", 1000, "full");
+    await recordGmail(f.store, "isolated", 2000, "exhausted");
+    assert.equal(await f.store.claimAlert("isolated", 2000), false);
+    await recordGmail(f.store, "partial", hour, "partial");
+    await recordGmail(f.store, "outage", hour + 1000, "exhausted");
+    assert.equal(await f.store.claimAlert("outage", hour + 1000), true);
+    await recordGmail(f.store, "partial-again", 2 * hour, "partial");
+    await recordGmail(f.store, "same-outage", 2 * hour + 1000, "exhausted");
+    assert.equal(await f.store.claimAlert("same-outage", 2 * hour + 1000), false);
+    await recordGmail(f.store, "recovery", 3 * hour, "full");
+    await recordGmail(f.store, "superseded", 2 * hour, "exhausted", 4 * hour);
+    assert.equal(await f.store.claimAlert("superseded", 4 * hour), false);
+    await recordGmail(f.store, "new-outage", 4 * hour, "exhausted");
+    assert.equal(await f.store.claimAlert("new-outage", 4 * hour), true);
+  } finally {
+    await f.dispose();
+  }
+});
+
+test("outage reservation survives run retention until a newer full scan", async () => {
+  const f = await fixture();
+  try {
+    await f.enable();
+    const hour = GMAIL_OUTAGE_THRESHOLD_MS;
+    await recordGmail(f.store, "last-full", hour, "full");
+    await recordGmail(f.store, "outage", 2 * hour, "exhausted");
+    assert.equal(await f.store.claimAlert("outage", 2 * hour), true);
+    await recordGmail(f.store, "old-partial", 3 * hour, "partial");
+    const now = SCHEDULER_RETENTION_MS + 4 * hour;
+    assert.equal(await f.store.prune(now - SCHEDULER_RETENTION_MS, now), 1);
+    await recordGmail(f.store, "still-down", now, "exhausted");
+    assert.equal(await f.store.claimAlert("still-down", now), false);
+    await recordGmail(f.store, "recovered", now + 1, "full");
+    await recordGmail(f.store, "down-again", now + hour + 1, "exhausted");
+    assert.equal(await f.store.claimAlert("down-again", now + hour + 1), true);
+    assert.equal(await f.store.prune(now - SCHEDULER_RETENTION_MS, now + hour + 1), 2);
   } finally {
     await f.dispose();
   }
