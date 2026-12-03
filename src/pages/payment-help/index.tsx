@@ -6,6 +6,7 @@ import {
   buildVenmoPaymentUrl,
   formatSemester,
   PAYMENT_SUPPORT_EMAIL,
+  VENMO_HANDLE,
 } from "@/utils/venmoPayment";
 
 function readQueryValue(value: string | string[] | undefined, maxLength = 80): string {
@@ -75,7 +76,9 @@ const PaymentHelp: NextPage = () => {
         <section className="rounded-2xl border border-gray-200 p-5">
           <h2 className="text-xl font-semibold">I have not paid yet</h2>
           <ol className="mt-3 list-decimal space-y-2 pl-5 text-gray-700">
-            <li>Send exactly $1.00 for this section.</li>
+            <li>
+              Send exactly $1.00 to <strong>{VENMO_HANDLE}</strong> on Venmo for this section.
+            </li>
             <li>Keep the eight-digit payment note unchanged.</li>
             <li>Send a separate $1.00 payment for every additional section.</li>
           </ol>
@@ -84,7 +87,7 @@ const PaymentHelp: NextPage = () => {
               className="mt-5 inline-flex min-h-11 w-full items-center justify-center rounded-xl bg-gray-950 px-4 py-3 text-center font-semibold text-white hover:bg-gray-800"
               href={buildVenmoPaymentUrl(details.paidId)}
             >
-              Pay exactly $1.00 — note prefilled
+              Pay {VENMO_HANDLE} $1.00 on Venmo
             </a>
           ) : (
             <p className="mt-4 rounded-lg bg-amber-50 p-3 text-sm text-amber-950">

@@ -10,8 +10,8 @@ import {
 test("buildVenmoPaymentUrl prefills the recipient, exact amount, and payment note", () => {
   const url = new URL(buildVenmoPaymentUrl(" 12345678 "));
 
-  assert.equal(url.origin + url.pathname, "https://account.venmo.com/pay");
-  assert.equal(url.searchParams.get("recipients"), "JonLuca");
+  assert.equal(url.origin + url.pathname, "https://venmo.com/JonLuca");
+  assert.equal(url.searchParams.get("txn"), "pay");
   assert.equal(url.searchParams.get("amount"), "1.00");
   assert.equal(url.searchParams.get("note"), "12345678");
 });

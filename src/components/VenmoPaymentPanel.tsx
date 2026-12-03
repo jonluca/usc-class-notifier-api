@@ -1,5 +1,11 @@
 import React, { lazy, Suspense, useState } from "react";
-import { buildPaymentHelpUrl, buildVenmoPaymentUrl, formatSemester } from "@/utils/venmoPayment";
+import {
+  buildPaymentHelpUrl,
+  buildVenmoPaymentUrl,
+  formatSemester,
+  VENMO_HANDLE,
+  VENMO_PROFILE_QR_URL,
+} from "@/utils/venmoPayment";
 
 const QRCodeSVG = lazy(() => import("qrcode.react").then((module) => ({ default: module.QRCodeSVG })));
 
@@ -65,7 +71,8 @@ export const VenmoPaymentPanel = ({
       </div>
 
       <p className="m-0 text-sm">
-        Send <strong>exactly $1.00</strong> for this section. Send a separate $1 payment for every section.
+        Send <strong>exactly $1.00</strong> to <strong className="select-all">{VENMO_HANDLE}</strong> for this section.
+        Send a separate $1 payment for every section.
       </p>
 
       <div className="rounded-xl border-2 border-violet-500 bg-white p-3 text-center">
@@ -91,7 +98,7 @@ export const VenmoPaymentPanel = ({
         rel="noreferrer noopener"
         className="rounded-xl bg-[#008CFF] px-4 py-3 text-center text-base font-black text-white no-underline hover:bg-[#0074d4]"
       >
-        Pay exactly $1.00 in Venmo — note prefilled
+        Pay {VENMO_HANDLE} $1.00 on Venmo
       </a>
 
       {showQr && (
@@ -99,21 +106,22 @@ export const VenmoPaymentPanel = ({
           className="rounded-xl border border-neutral-200 bg-white p-3"
           onToggle={(event) => setIsQrOpen(event.currentTarget.open)}
         >
-          <summary className="cursor-pointer text-sm font-bold">Pay from another device: show payment QR</summary>
+          <summary className="cursor-pointer text-sm font-bold">Show QR code to scan in Venmo</summary>
           <div className="mt-3 flex flex-col items-center gap-2 text-center">
             {isQrOpen && (
               <Suspense fallback={<div className="flex size-[184px] items-center justify-center">Loading QR…</div>}>
                 <QRCodeSVG
-                  value={venmoUrl}
+                  value={VENMO_PROFILE_QR_URL}
                   size={184}
                   level="M"
                   marginSize={4}
-                  title={`Venmo payment for section ${section} with note ${paidId}`}
+                  title={`Venmo profile for ${VENMO_HANDLE}`}
                 />
               </Suspense>
             )}
             <p className="m-0 max-w-xs text-xs text-neutral-600">
-              This QR is unique to this section and includes the $1 amount and required payment note.
+              Scan with Venmo to open {VENMO_HANDLE}’s profile. Enter <strong>$1.00</strong> and use{" "}
+              <strong className="select-all font-mono">{paidId}</strong> as the payment note.
             </p>
           </div>
         </details>

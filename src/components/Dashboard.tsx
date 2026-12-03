@@ -13,7 +13,7 @@ import Save from "@mui/icons-material/Check";
 import LinkIcon from "@mui/icons-material/Link";
 import Cookies from "js-cookie";
 import { cookieKey } from "@/server/auth";
-import { buildPaymentHelpUrl, buildVenmoPaymentUrl, formatSemester } from "@/utils/venmoPayment";
+import { buildPaymentHelpUrl, buildVenmoPaymentUrl, formatSemester, VENMO_HANDLE } from "@/utils/venmoPayment";
 import { VenmoPaymentPanel } from "@/components/VenmoPaymentPanel";
 import { formatPhoneNumberForDisplay, parsePhoneNumber, PHONE_NUMBER_ERROR } from "@/utils/phoneNumber";
 import { watchedClassesQueryOptions } from "@/utils/queryOptions";
@@ -164,7 +164,7 @@ const PhoneOverride = ({ data, setup = false }: { data: Section; setup?: boolean
     );
   }
   return (
-    <span className={"flex h-full gap-2 items-center"}>
+    <span className={`flex h-full gap-2 items-center ${setup ? "flex-wrap" : ""}`}>
       <span>
         {setup && "Saved "}
         {data.notificationPhone ? formatPhoneNumberForDisplay(data.notificationPhone) : ""}
@@ -180,9 +180,21 @@ const PhoneOverride = ({ data, setup = false }: { data: Section; setup?: boolean
         <PencilIcon sx={iconStyle} />
       </button>
       {setup && !data.isPaid && (
-        <a className="font-semibold underline" href={`#payment-${data.id}`}>
-          View payment instructions
-        </a>
+        <>
+          {hasValidPaymentNote(data.paidId) && (
+            <a
+              className="font-semibold underline"
+              href={buildVenmoPaymentUrl(data.paidId)}
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              Pay {VENMO_HANDLE} $1.00 on Venmo
+            </a>
+          )}
+          <a className="font-semibold underline" href={`#payment-${data.id}`}>
+            View payment instructions
+          </a>
+        </>
       )}
     </span>
   );
@@ -218,9 +230,9 @@ const PaymentNoteCell = ({ data }: { data: Section }) => {
           href={buildVenmoPaymentUrl(data.paidId)}
           target="_blank"
           rel="noopener noreferrer"
-          aria-label={`Pay $1 for section ${data.section}`}
+          aria-label={`Pay ${VENMO_HANDLE} $1 for section ${data.section}`}
         >
-          Pay $1
+          Pay {VENMO_HANDLE} $1
           <LinkIcon sx={{ fontSize: 12 }} />
         </a>
       ) : isCurrentSemester ? (

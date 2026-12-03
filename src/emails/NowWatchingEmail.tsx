@@ -2,7 +2,7 @@ import { Button, Row, Section, Text, Link } from "react-email";
 import * as React from "react";
 import EmailBase from "./components/EmailBase";
 import { baseDomain } from "@/constants";
-import { buildPaymentHelpUrl, buildVenmoPaymentUrl, formatSemester } from "@/utils/venmoPayment";
+import { buildPaymentHelpUrl, buildVenmoPaymentUrl, formatSemester, VENMO_HANDLE } from "@/utils/venmoPayment";
 import type { WatchedSection, ClassInfo } from "@app/prisma";
 import type { PreviewableEmail } from "@/emails/utilities/previewableEmail";
 
@@ -101,8 +101,8 @@ const NowWatchingEmail: PreviewableEmail<NowWatchingEmailProps> = ({
                   margin: 0,
                 }}
               >
-                Text alerts are optional and cost exactly $1.00 for this one section. Venmo must receive the required
-                eight-digit payment note below so the payment can be matched automatically.
+                For optional text alerts, send exactly $1.00 to <strong>{VENMO_HANDLE}</strong> on Venmo. Include the
+                eight-digit note below so your payment can be matched to this section.
               </Text>
               <Text
                 style={{
@@ -148,7 +148,7 @@ const NowWatchingEmail: PreviewableEmail<NowWatchingEmailProps> = ({
       {showVenmoInfo && (
         <>
           <Button style={buttonStyle} href={paymentUrl}>
-            Pay exactly $1.00 in Venmo — note prefilled
+            {`Pay ${VENMO_HANDLE} $1.00 on Venmo`}
           </Button>
           <Text style={{ color: "#000000", fontSize: "15px", padding: "8px", margin: "12px 0 0" }}>
             Send one separate $1.00 payment for each section. Payment processing can take up to 20 minutes. If Venmo

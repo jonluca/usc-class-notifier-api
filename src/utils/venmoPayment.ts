@@ -1,6 +1,9 @@
 import { baseDomain } from "@/constants";
 
 const VENMO_RECIPIENT = "JonLuca";
+export const VENMO_HANDLE = `@${VENMO_RECIPIENT}`;
+// Exact payload from the recipient's Venmo-issued profile QR in assets/venmo-qr.jpeg.
+export const VENMO_PROFILE_QR_URL = "https://venmo.com/code?user_id=1518966010806273018&created=1712762785.1146889";
 const PAYMENT_AMOUNT = "1.00";
 export const PAYMENT_SUPPORT_EMAIL = "usc-schedule-helper@jonlu.ca";
 
@@ -19,8 +22,8 @@ export interface PaymentHelpDetails {
 
 /** Builds the one canonical Venmo checkout URL used throughout the product. */
 export function buildVenmoPaymentUrl(paidId: string): string {
-  const url = new URL("https://account.venmo.com/pay");
-  url.searchParams.set("recipients", VENMO_RECIPIENT);
+  const url = new URL(`https://venmo.com/${VENMO_RECIPIENT}`);
+  url.searchParams.set("txn", "pay");
   url.searchParams.set("amount", PAYMENT_AMOUNT);
   url.searchParams.set("note", paidId.trim());
   return url.toString();
