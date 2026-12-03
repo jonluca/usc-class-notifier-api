@@ -320,21 +320,15 @@ export const createUserRouter = (
       }
 
       const profilePhone = await getProfileNotificationPhone(ctx.prisma, student);
-      if (existingStudent && !ownsStudent && input.phone && input.phone !== profilePhone) {
-        // Public extension signups may reuse the existing default, but cannot
-        // plant a new phone that later becomes the fallback for this profile.
-        throw new TRPCError({
-          code: "FORBIDDEN",
-          message:
-            "Sign in to your dashboard to use a different phone number, or leave the phone field blank to use your saved number.",
-        });
-      }
+      // The account owner can add a different number through the watch email.
+      // A public signup must not install a phone that other sections could inherit.
+      const phoneSetupRequired = Boolean(
+        existingStudent && !ownsStudent && input.phone && input.phone !== profilePhone,
+      );
       // Inherited numbers stay dynamic. Never copy them into an override or
       // return a private saved number to an unauthenticated signup caller.
       const submittedPhone = ownsStudent || !existingStudent ? input.phone : undefined;
-      const showVenmoInfo = Boolean(
-        resolveNotificationPhone({ sectionPhone: submittedPhone, accountPhone: profilePhone }),
-      );
+      const showVenmoInfo = !phoneSetupRequired && Boolean(submittedPhone || profilePhone);
 
       const created = d1
         ? await (async () => {
@@ -392,9 +386,11 @@ export const createUserRouter = (
         classInfo: created.ClassInfo || null,
         isVerifiedAccount: student.validAccount,
         showVenmoInfo,
+        phoneSetupWatchId: phoneSetupRequired ? created.id : undefined,
       });
       return {
         ...created,
+        paidId: phoneSetupRequired ? "" : created.paidId,
         alreadyWatching: false,
         isVerifiedAccount: student.validAccount,
         showVenmoInfo,

@@ -29,6 +29,20 @@ test("verified accounts link directly to their dashboard", async () => {
   assert.match(html, /\/dashboard\?key=test-key/);
 });
 
+test("phone setup emails link to the selected watch through the owner's sign-in or verification flow", async () => {
+  for (const isVerifiedAccount of [false, true]) {
+    const html = await renderEmailTemplate(
+      NowWatchingEmail({ ...props, isVerifiedAccount, phoneSetupWatchId: "watch-id" }),
+    );
+
+    assert.match(html, /Add phone number for this section/);
+    assert.match(html, /Enter your phone number to finish setting up text alerts/);
+    assert.match(html, /before paying/);
+    assert.ok(html.includes(`/${isVerifiedAccount ? "dashboard" : "verify"}?key=test-key&amp;phoneFor=watch-id`));
+    assert.doesNotMatch(html, /12345678|venmo\.com\/pay/);
+  }
+});
+
 test("text alert instructions use one prefilled payment link and an exact eight-digit note", async () => {
   const html = await renderEmailTemplate(
     NowWatchingEmail({

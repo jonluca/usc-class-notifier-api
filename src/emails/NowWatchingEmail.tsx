@@ -13,6 +13,7 @@ export interface NowWatchingEmailProps {
   classInfo: Pick<ClassInfo, "courseNumber"> | null;
   isVerifiedAccount: boolean;
   showVenmoInfo?: boolean;
+  phoneSetupWatchId?: string;
 }
 
 const buttonStyle = {
@@ -30,20 +31,35 @@ const buttonStyle = {
   display: "block",
 };
 
+export function watchAccountUrl({
+  isVerifiedAccount,
+  verificationKey,
+  phoneSetupWatchId,
+}: Pick<NowWatchingEmailProps, "isVerifiedAccount" | "verificationKey" | "phoneSetupWatchId">) {
+  const url = new URL(isVerifiedAccount ? "/dashboard" : "/verify", baseDomain);
+  url.searchParams.set("key", verificationKey);
+  if (phoneSetupWatchId) {
+    url.searchParams.set("phoneFor", phoneSetupWatchId);
+  }
+  return url.href;
+}
+
 const NowWatchingEmail: PreviewableEmail<NowWatchingEmailProps> = ({
   classInfo,
   sectionEntry,
   verificationKey,
   isVerifiedAccount,
   showVenmoInfo,
+  phoneSetupWatchId,
 }: NowWatchingEmailProps) => {
   const courseNumber = classInfo?.courseNumber;
   const semester = formatSemester(sectionEntry.semester);
   const watchDetails = `${courseNumber ? `${courseNumber} · ` : ""}Section ${sectionEntry.section} · ${semester}`;
-  const previewText = `Watching ${watchDetails}`;
-  const accountUrl = isVerifiedAccount
-    ? `${baseDomain}/dashboard?key=${verificationKey}`
-    : `${baseDomain}/verify?key=${verificationKey}`;
+  const heading = `Watching ${watchDetails}`;
+  const previewText = phoneSetupWatchId
+    ? `Enter your phone number to finish setting up text alerts for ${watchDetails}.`
+    : heading;
+  const accountUrl = watchAccountUrl({ isVerifiedAccount, verificationKey, phoneSetupWatchId });
   const paymentUrl = buildVenmoPaymentUrl(sectionEntry.paidId);
   const paymentHelpUrl = buildPaymentHelpUrl({
     paidId: sectionEntry.paidId,
@@ -66,7 +82,7 @@ const NowWatchingEmail: PreviewableEmail<NowWatchingEmailProps> = ({
           marginRight: 0,
         }}
       >
-        {previewText}
+        {heading}
       </Text>
       <Section style={{ marginLeft: "auto", marginRight: "auto", marginTop: "24px" }}>
         <Row>
@@ -149,8 +165,18 @@ const NowWatchingEmail: PreviewableEmail<NowWatchingEmailProps> = ({
           Verify your email address to activate availability notifications for this section.
         </Text>
       )}
+      {phoneSetupWatchId && (
+        <Text style={{ color: "#000000", fontSize: "16px", padding: "8px", marginTop: "16px" }}>
+          To receive text alerts, enter your phone number for section {sectionEntry.section} in your dashboard before
+          paying.
+        </Text>
+      )}
       <Button style={buttonStyle} href={accountUrl}>
-        {isVerifiedAccount ? "View Dashboard" : "Verify Email & View Dashboard"}
+        {phoneSetupWatchId
+          ? "Add phone number for this section"
+          : isVerifiedAccount
+            ? "View Dashboard"
+            : "Verify Email & View Dashboard"}
       </Button>
     </EmailBase>
   );

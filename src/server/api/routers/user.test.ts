@@ -481,20 +481,57 @@ test("public signup inherits a saved phone for payment eligibility without persi
   assert.equal(JSON.stringify(result).includes(student.verificationKey), false);
 });
 
-test("anonymous signup can reuse the saved default but cannot seed a new profile fallback", async (context) => {
+test("anonymous signup can reuse the saved default without an additional setup step", async (context) => {
   const fixture = createSignupFixture(context);
   const result = await fixture.caller().addWatchedClass({ ...signup, phone: "(213) 555-0100" });
   assert.equal(result.showVenmoInfo, true);
+  assert.equal(result.paidId, section.paidId);
+  assert.equal(fixture.emails[0]?.phoneSetupWatchId, undefined);
   assert.equal(fixture.creates[0]?.data.phoneOverride, undefined);
   assert.equal("phoneOverride" in result && result.phoneOverride, null);
-  for (const user of [undefined, { ...student, id: "another-student" }]) {
-    await assert.rejects(
-      fixture.caller(user).addWatchedClass({ ...signup, phone: "+12135550199" }),
-      (error) => error instanceof TRPCError && error.code === "FORBIDDEN",
-    );
+});
+
+test("a first or different phone on a public watch starts email alerts and directs only the owner to phone setup", async (context) => {
+  const anotherStudent = {
+    ...student,
+    id: "another-student",
+    email: "someone-else@example.com",
+    verificationKey: "other-key",
+  };
+  for (const options of [{ savedPhone: null }, { savedPhone: "+12135550100" }, { accountPhone: "+12135550101" }]) {
+    for (const caller of [undefined, anotherStudent]) {
+      const fixture = createSignupFixture(context, options);
+      const result = await fixture.caller(caller).addWatchedClass({ ...signup, phone: "(213) 555-0199" });
+
+      assert.equal(result.alreadyWatching, false);
+      assert.equal(result.email, student.email);
+      assert.equal(result.isPaid, false);
+      assert.equal(result.showVenmoInfo, false);
+      assert.equal(result.paidId, "");
+      assert.doesNotMatch(JSON.stringify(result), /21355501|verification-key|other-key/);
+      assert.equal(fixture.creates.length, 1);
+      assert.equal(fixture.creates[0]?.data.studentId, student.id);
+      assert.equal(fixture.creates[0]?.data.phoneOverride, undefined);
+      assert.equal(fixture.emails.length, 1);
+      const [email] = fixture.emails;
+      assert.equal(email?.email, student.email);
+      assert.equal(email?.verificationKey, student.verificationKey);
+      assert.equal(email?.phoneSetupWatchId, section.id);
+      assert.equal(email?.showVenmoInfo, false);
+      assert.doesNotMatch(JSON.stringify(email), /21355501|other-key/);
+    }
   }
-  assert.equal(fixture.creates.length, 1, "rejected signups must not create watches");
-  assert.equal(fixture.emails.length, 1, "rejected signups must not send email");
+});
+
+test("a public retry with a phone cannot edit an existing watch or resend an owner's setup link", async (context) => {
+  const fixture = createSignupFixture(context);
+  Object.assign(fixture.client.watchedSection, { findUnique: async () => section });
+  const result = await fixture.caller().addWatchedClass({ ...signup, phone: "(213) 555-0199" });
+  assert.equal("loginRequired" in result && result.loginRequired, true);
+  assert.equal(result.showVenmoInfo, false);
+  assert.equal(result.paidId, "");
+  assert.equal(fixture.creates.length, 0);
+  assert.equal(fixture.emails.length, 0);
 });
 
 test("authenticated signup retains a supplied section override over account and sibling numbers", async (context) => {

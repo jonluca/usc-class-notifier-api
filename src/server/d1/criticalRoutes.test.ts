@@ -7,6 +7,55 @@ import { createAvailabilityNotifier } from "../api/availabilityNotifications";
 import { getValidSemesters } from "@/utils/semester";
 import type { Course } from "../api/types";
 import { createD1Watch, recordD1EmailDelivery } from "./criticalWrites";
+import type { NowWatchingEmailProps } from "@/emails/NowWatchingEmail";
+
+test("an existing email-only student can finish extension phone signup from the watch email", async (context) => {
+  const fixture = await createD1TestClient();
+  context.after(() => fixture.dispose());
+  const { database } = fixture;
+  const semester = getValidSemesters()[0]!;
+  const student = await database.student.create({
+    data: { email: "extension@example.invalid", verificationKey: "extension-test-key", validAccount: true },
+  });
+  const course = await database.classInfo.create({
+    data: { department: "LAW", section: "03172", courseNumber: "LAW-532", courseTitle: "Synthetic Law", semester },
+  });
+  const emails: NowWatchingEmailProps[] = [];
+  const router = createTRPCRouter(
+    createUserRouter(async (email) => {
+      emails.push(email);
+    }),
+  );
+  const extension = router.createCaller({ prisma: database });
+  const owner = router.createCaller({ prisma: database, user: student });
+  const signup = {
+    email: student.email,
+    sectionNumber: course.section,
+    department: course.department,
+    semester,
+    phone: "2135550199",
+  };
+  const result = await extension.addWatchedClass(signup);
+  assert.equal(result.alreadyWatching, false);
+  assert.equal(result.showVenmoInfo, false);
+  assert.equal(emails.length, 1);
+  const [watch] = await owner.getWatchedClasses();
+  assert.ok(watch);
+  assert.equal(watch.notificationPhone, null);
+  assert.equal(emails[0]?.phoneSetupWatchId, watch.id);
+  assert.equal(emails[0]?.email, student.email);
+
+  const change = { id: watch.id, phoneNumber: "(213) 555-0199" };
+  await owner.changePhoneNumberForSection(change);
+  const [updated] = await owner.getWatchedClasses();
+  assert.ok(updated);
+  assert.equal(updated.notificationPhone, "+12135550199");
+  assert.equal(updated.isPaid, false);
+  assert.match(updated.paidId, /^\d{8}$/);
+  assert.equal((await extension.addWatchedClass(signup)).alreadyWatching, true);
+  assert.equal(await database.watchedSection.count(), 1);
+  assert.equal(emails.length, 1);
+});
 
 test("real workerd D1 signup, transfers and notifications preserve application invariants", async (context) => {
   const fixture = await createD1TestClient({ installGuards: false });

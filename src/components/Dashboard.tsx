@@ -104,57 +104,86 @@ const StopWatchingButton = ({ data }: { data: Section }) => {
 };
 const iconStyle = { fontSize: 14, cursor: "pointer" };
 
-const PhoneOverride = ({ data }: { data: Section }) => {
-  const [isEdit, setIsEdit] = useState(false);
-  const [phone, setPhone] = useState(data.notificationPhone || "");
-  const { mutateAsync } = api.user.changePhoneNumberForSection.useMutation();
+const PhoneOverride = ({ data, setup = false }: { data: Section; setup?: boolean }) => {
+  const [isEdit, setIsEdit] = useState(setup);
+  const [phone, setPhone] = useState(setup ? data.phoneOverride || "" : data.notificationPhone || "");
   const utils = api.useUtils();
+  const { mutate, isPending } = api.user.changePhoneNumberForSection.useMutation({
+    onSuccess: async () => {
+      await Promise.all([utils.user.getWatchedClasses.invalidate(), utils.user.getUserInfo.invalidate()]);
+      setIsEdit(false);
+      toast.success(`Phone number saved for section ${data.section}.`);
+    },
+    onError: () => toast.error("Could not save the phone number. Please try again."),
+  });
 
   if (isEdit) {
     return (
-      <span className={"flex items-center gap-2"}>
-        <Close sx={iconStyle} onClick={() => setIsEdit(false)} />
-        <Save
-          sx={iconStyle}
-          onClick={async () => {
-            const parsedPhone = parsePhoneNumber(phone);
-            if (!parsedPhone) {
-              toast.error(PHONE_NUMBER_ERROR);
-              return;
-            }
-            await toast.promise(mutateAsync({ id: data.id, phoneNumber: parsedPhone }), {
-              pending: "Saving",
-              success: "Saved",
-              error: "Failed to save",
-            });
-            await Promise.all([utils.user.getWatchedClasses.invalidate(), utils.user.getUserInfo.invalidate()]);
-            setIsEdit(false);
-          }}
-        />
+      <form
+        className={`flex items-center gap-2 ${setup ? "flex-wrap" : ""}`}
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (isPending) {
+            return;
+          }
+          const parsedPhone = parsePhoneNumber(phone);
+          if (!parsedPhone) {
+            toast.error(PHONE_NUMBER_ERROR);
+            return;
+          }
+          mutate({ id: data.id, phoneNumber: parsedPhone });
+        }}
+      >
         <input
           type="tel"
           aria-label={`Phone number for section ${data.section}`}
+          placeholder="Phone number"
           autoComplete="tel"
           inputMode="tel"
           maxLength={35}
+          required
+          disabled={isPending}
+          className={setup ? "rounded-lg border border-gray-400 px-3 py-2" : "min-w-0 flex-1 border-b"}
           value={phone}
-          onChange={(e) => {
-            setPhone(e.target.value);
-          }}
+          onChange={(event) => setPhone(event.target.value)}
         />
-      </span>
+        <button
+          type="submit"
+          aria-label={`Save phone number for section ${data.section}`}
+          disabled={isPending}
+          className={setup ? "rounded-lg bg-gray-900 px-4 py-2 font-semibold text-white disabled:opacity-50" : ""}
+        >
+          {setup ? isPending ? "Saving…" : "Save phone number" : <Save sx={iconStyle} />}
+        </button>
+        {!setup && (
+          <button type="button" aria-label="Cancel phone edit" disabled={isPending} onClick={() => setIsEdit(false)}>
+            <Close sx={iconStyle} />
+          </button>
+        )}
+      </form>
     );
   }
   return (
     <span className={"flex h-full gap-2 items-center"}>
-      {data.notificationPhone ? formatPhoneNumberForDisplay(data.notificationPhone) : ""}
-      <PencilIcon
-        sx={iconStyle}
+      <span>
+        {setup && "Saved "}
+        {data.notificationPhone ? formatPhoneNumberForDisplay(data.notificationPhone) : ""}
+      </span>
+      <button
+        type="button"
+        aria-label={`Edit phone number for section ${data.section}`}
         onClick={() => {
           setPhone(data.notificationPhone || "");
           setIsEdit(true);
         }}
-      />
+      >
+        <PencilIcon sx={iconStyle} />
+      </button>
+      {setup && !data.isPaid && (
+        <a className="font-semibold underline" href={`#payment-${data.id}`}>
+          View payment instructions
+        </a>
+      )}
     </span>
   );
 };
@@ -375,13 +404,15 @@ export default function Dashboard({
   isAdmin,
   didSucceedInWatchingSection,
   section,
+  phoneFor,
 }: {
   didSucceedInWatchingSection?: boolean;
   section?: string;
   isAdmin?: boolean;
+  phoneFor?: string;
 }) {
   const { data: hasUser } = api.user.hasUser.useQuery();
-  const { data, isLoading } = api.user.getWatchedClasses.useQuery(undefined, {
+  const { data, isLoading, isError, refetch } = api.user.getWatchedClasses.useQuery(undefined, {
     ...watchedClassesQueryOptions,
     enabled: Boolean(hasUser),
   });
@@ -412,10 +443,12 @@ export default function Dashboard({
   );
 
   const matchingSection = data?.find((s) => s.id === section);
+  const phoneSection = phoneFor ? data?.find((s) => s.id === phoneFor && currentSemesters.has(s.semester)) : null;
   if (hasUser === false) {
     return (
       <div className="space-y-6 py-8">
         <h1 className="text-3xl font-bold">Your class alerts</h1>
+        {phoneFor && <p>Open the setup link in your signup email to add your phone number.</p>}
         <SendLoginEmail />
         <SectionSearch />
       </div>
@@ -426,6 +459,32 @@ export default function Dashboard({
       {isLoading && <LinearProgress />}
       {isAdmin && <AdminEmailSetter />}
       {userInfo && <h1>Welcome, {userInfo.email}</h1>}
+      {hasUser && phoneFor && !data && isError && (
+        <p role="alert">
+          Could not load your section.{" "}
+          <button type="button" className="underline" onClick={() => void refetch()}>
+            Try again
+          </button>
+        </p>
+      )}
+      {hasUser && phoneFor && data && (
+        <section className="space-y-3 rounded-2xl border border-gray-300 p-4 sm:p-5">
+          {phoneSection ? (
+            <>
+              <h2 className="text-2xl font-bold">
+                Set up text alerts for {phoneSection.ClassInfo?.courseNumber} section {phoneSection.section}
+              </h2>
+              <p>
+                Enter the number where you want to receive availability texts for{" "}
+                {formatSemester(phoneSection.semester)}.
+              </p>
+              <PhoneOverride key={phoneSection.id} data={phoneSection} setup />
+            </>
+          ) : (
+            <p role="status">This section is no longer on your list of current alerts.</p>
+          )}
+        </section>
+      )}
       <div className="rounded-2xl border border-gray-200 p-4 sm:p-5">
         <SectionSearch />
       </div>
@@ -537,7 +596,11 @@ export default function Dashboard({
               const hasPhoneNumber = Boolean(watchedSection.notificationPhone);
 
               return (
-                <div key={watchedSection.id} className="flex min-w-0 flex-col gap-2">
+                <div
+                  id={`payment-${watchedSection.id}`}
+                  key={watchedSection.id}
+                  className="flex min-w-0 flex-col gap-2"
+                >
                   {!hasPhoneNumber && (
                     <p className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm font-semibold text-red-800">
                       Add your phone number above before paying so this section can send text alerts.
