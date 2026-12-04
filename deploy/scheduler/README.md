@@ -4,7 +4,7 @@ This Worker replaces the continuously running Northflank `usc-soc-api` monitor. 
 
 ## Build and deploy
 
-Use the repository's pinned pnpm version and Node 26.12.1 (or a compatible supported Node release). From the repository root:
+Use the repository's pinned pnpm version and the Node.js version in `.nvmrc` (or a compatible supported release). From the repository root:
 
 ```sh
 pnpm install --frozen-lockfile
@@ -17,7 +17,7 @@ pnpm scheduler:deploy
 
 Deploy from the intended committed checkout. `scheduler:deploy` reads `git HEAD`; in Cloudflare Builds it also validates `WORKERS_CI_COMMIT_SHA` and refuses a different checkout or malformed value. It passes the full revision to Wrangler as `APP_REVISION`, using an argument array, and propagates deployment failures. `pnpm scheduler:deploy --dry-run` exercises the same revision guard without uploading. Additional flags cannot override the Worker, config, or revision. This script does not commit files, run database migrations, change the scheduler control row, or copy authentication credentials.
 
-For native Cloudflare Builds, connect the existing `jonluca/usc-class-notifier-api` repository to **usc-scheduler**, production branch **master**, repository root **/**. Use build command `pnpm d1:generate` and deploy command `pnpm scheduler:deploy`. Pin build variable `NODE_VERSION=26.12.1`; `packageManager` pins pnpm. Enable production-branch builds only. Use Cloudflare's managed build token, not a copied local Wrangler OAuth token. Build variables and runtime secrets are separate.
+For native Cloudflare Builds, connect the existing `jonluca/usc-class-notifier-api` repository to **usc-scheduler**, production branch **master**, repository root **/**. Use build command `pnpm d1:generate` and deploy command `pnpm scheduler:deploy`. Set build variable `NODE_VERSION` to the version in `.nvmrc`; `packageManager` pins pnpm. Enable production-branch builds only. Use Cloudflare's managed build token, not a copied local Wrangler OAuth token. Build variables and runtime secrets are separate.
 
 The runtime needs the existing Gmail app-password configuration (`GMAIL_IMAP_USER`, `GMAIL_IMAP_APP_PASSWORD`), SES credentials (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, optional `AWS_SESSION_TOKEN`), Twilio configuration (`TWILIO_SID`, `TWILIO_TOKEN`, or `TWILIO_API_KEY_SID` plus `TWILIO_API_KEY_SECRET`, and `FROM_NUMBER`), the administrator alert destination `TO_NUMBER`, and a separate strong `SCHEDULER_TOKEN`. Keep secret values out of Git, command arguments, build logs, and copied diagnostic output. Existing Worker secrets are preserved across ordinary deployments.
 

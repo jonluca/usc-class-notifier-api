@@ -4,8 +4,8 @@ The submitted Firefox extension is built from this source archive with WXT. It d
 
 ## Requirements
 
-- Node.js 24 LTS
-- Corepack
+- Node.js 26.14.0
+- pnpm 12.26.0, as pinned in `package.json`
 - Network access to the public npm registry
 
 ## Reproduce the submitted extension
@@ -13,7 +13,6 @@ The submitted Firefox extension is built from this source archive with WXT. It d
 From the root of the extracted source archive, run:
 
 ```sh
-corepack enable
 pnpm install --frozen-lockfile
 pnpm run build:firefox
 ```
@@ -41,6 +40,9 @@ Parsed public exam data is cached locally by term with its fetch timestamp. It i
 1. Visit a public USC classes page under `https://classes.usc.edu/term/`.
 2. Open a course with instructor results. The extension adds a `PROF RATING` column with Rate My Professors links when matching rating data exists.
 3. The extension adds notification controls to eligible section rows. Clicking one opens a form that clearly shows the selected class and requests an email address plus an optional phone number.
+   - In an authenticated Web Registration session, choose **Notify Me** on a lab row in CourseBin. Compare the course and section in the form to the selected row, including any leading zero. You can close the form here.
+   - To review the optional text payment link without signing up, open [payment help with a sample note](https://usc.jonlu.ca/payment-help?paidId=01234567&section=12345&semester=20271). Under **I have not paid yet**, the link names **@JonLuca**. Inspect its destination for the recipient, the $1.00 amount, and the note `01234567`.
+   - With an unpaid watch and a phone number, the extension’s payment panel also has **Show QR code to scan in Venmo**. Scanning opens the @JonLuca profile. Students enter $1.00 and the displayed section note when paying by QR. Review can stop at the profile or payment screen.
 4. Visit the Calendar page on `https://webreg.usc.edu/` while authenticated with USC. The extension adds schedule conflict and unit information and an **Export as .ics** button next to **Export to PDF**.
 5. With registered classes that have meeting times, click **Export as .ics**. Open the downloaded calendar and verify meeting times and locations, session-specific start and end dates, and exclusion of university holidays and session breaks. Explicit TBA classes are skipped and counted in the completion message. Where available, repeat with a short session and a different semester or year.
 6. To exercise the fallback, block a public USC metadata request in the extension background's developer tools, then repeat the export. The extension should open USC's official calendar exporter for the selected term without downloading a partial `.ics` file.
