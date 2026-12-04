@@ -302,6 +302,86 @@ test("connection and parser limits are explicit and automatic IDLE is disabled",
   assert.equal(options.auth?.pass, "abcd");
 });
 
+test("authenticated Venmo requests with a valid HTML payment note leave D1 unpaid until a payment arrives", async (context) => {
+  const fixture = await createD1TestClient();
+  context.after(() => fixture.dispose());
+  const originalUser = process.env.GMAIL_IMAP_USER;
+  const originalPassword = process.env.GMAIL_IMAP_APP_PASSWORD;
+  process.env.GMAIL_IMAP_USER = "local@test.invalid";
+  process.env.GMAIL_IMAP_APP_PASSWORD = "synthetic-password";
+  context.after(() => {
+    if (originalUser === undefined) {
+      delete process.env.GMAIL_IMAP_USER;
+    } else {
+      process.env.GMAIL_IMAP_USER = originalUser;
+    }
+    if (originalPassword === undefined) {
+      delete process.env.GMAIL_IMAP_APP_PASSWORD;
+    } else {
+      process.env.GMAIL_IMAP_APP_PASSWORD = originalPassword;
+    }
+  });
+  await fixture.executor.batch([
+    {
+      sql: "INSERT INTO Student(id,email,verificationKey) VALUES (?,?,?)",
+      params: ["student", "local@test.invalid", "local-key"],
+    },
+    {
+      sql: "INSERT INTO WatchedSection(id,createdAt,section,semester,paidId,studentId) VALUES (?,?,?,?,?,?)",
+      params: ["watch", now - 24 * 60 * 60 * 1000, "03173", getValidSemesters()[0]!, "12345678", "student"],
+    },
+  ]);
+  const requestSource = Buffer.from(
+    [
+      "From: Venmo <venmo@venmo.com>",
+      "To: local@test.invalid",
+      "Subject: Alex requests $1.00",
+      "Authentication-Results: mx.google.com; dkim=pass header.i=@venmo.com; dmarc=pass header.from=venmo.com",
+      "MIME-Version: 1.0",
+      "Content-Type: text/html; charset=utf-8",
+      "",
+      "<html><body><h1>Alex requests $1.00</h1><p>12345678</p></body></html>",
+    ].join("\r\n"),
+  );
+  const messages = [{ ...message(11), source: requestSource, size: requestSource.length }];
+  const client = new GmailVenmoImapClient({
+    database: fixture.database,
+    now: () => now,
+    createImapClient: () => new GmailFixture(messages),
+  });
+  assert.deepEqual((await client.fetchPage()).receipts, []);
+  const requestPage = await client.checkPage();
+  assert.equal(requestPage.summary.scannedMessages, 1);
+  assert.equal(requestPage.summary.otherMessages, 1);
+  assert.equal(requestPage.summary.unauthenticatedReceipts, 0);
+  assert.equal(requestPage.summary.genuineReceipts, 0);
+  assert.equal(requestPage.summary.updatedCount, 0);
+  assert.deepEqual(
+    await fixture.database.watchedSection.findUnique({
+      where: { id: "watch" },
+      select: { isPaid: true, paidNotified: true },
+    }),
+    { isPaid: false, paidNotified: false },
+  );
+
+  // Keep the same HTML note and authentication, changing only the transaction
+  // wording to prove that the request was rejected rather than its note missed.
+  const paymentSource = Buffer.from(requestSource.toString().replaceAll("Alex requests $1.00", "Alex paid you $1.00"));
+  messages.push({ ...message(12), source: paymentSource, size: paymentSource.length });
+  const paymentPage = await client.checkPage();
+  assert.equal(paymentPage.summary.otherMessages, 1);
+  assert.equal(paymentPage.summary.genuineReceipts, 1);
+  assert.equal(paymentPage.summary.updatedCount, 1);
+  assert.deepEqual(
+    await fixture.database.watchedSection.findUnique({
+      where: { id: "watch" },
+      select: { isPaid: true, paidNotified: true },
+    }),
+    { isPaid: true, paidNotified: false },
+  );
+  assert.equal((await client.checkPage()).summary.updatedCount, 0);
+});
+
 test("fetch-only pages never mark payments; checked pages preserve date guards and idempotent D1 writes", async (context) => {
   const fixture = await createD1TestClient({ installGuards: false });
   context.after(() => fixture.dispose());

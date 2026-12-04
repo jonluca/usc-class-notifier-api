@@ -16,9 +16,23 @@ test("rejects paid-you subjects for another or missing amount", () => {
   assert.equal(isExpectedVenmoPaymentSubject("Alex paid you $0.01"), false);
   assert.equal(isExpectedVenmoPaymentSubject("Alex paid you $2.00"), false);
   assert.equal(isExpectedVenmoPaymentSubject("Alex paid you"), false);
-  assert.equal(isExpectedVenmoPaymentSubject("Alex requested $1.00"), false);
-  assert.equal(isExpectedVenmoPaymentSubject("Alex paid your $1.00 request"), false);
-  assert.equal(isExpectedVenmoPaymentSubject("Alex canceled a $1.00 request"), false);
+});
+
+test("rejects requests, request reminders, and outgoing payments for the expected amount", () => {
+  for (const subject of [
+    "Alex requests $1.00",
+    "Alex requested $1.00",
+    "Alex requests $1.00 from you",
+    "Reminder: Alex requests $1.00",
+    "Alex reminds you to pay $1.00",
+    "Alex paid your $1.00 request",
+    "Alex canceled a $1.00 request",
+    "You requested $1.00 from Alex",
+    "You paid Alex $1.00",
+    "You paid $1.00 to Alex",
+  ]) {
+    assert.equal(isExpectedVenmoPaymentSubject(subject), false, subject);
+  }
 });
 
 test("parses an eight-digit Venmo note", () => {

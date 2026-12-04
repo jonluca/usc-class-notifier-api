@@ -334,6 +334,23 @@ test("rejects wrong senders, wrong amounts, and unauthenticated candidates", () 
   );
 });
 
+test("backfill never treats an authenticated request with a matching payment note as payment evidence", () => {
+  const request = classifyReceipt({
+    receiptKey: "request",
+    internalDate: new Date("2026-01-02T00:00:00.000Z"),
+    subject: "Alex requests $1.00",
+    fromAddresses: ["venmo@venmo.com"],
+    authenticationHeaders: [googleAuthPass],
+    html: "<p>Alex requests $1.00</p><p>12345678</p>",
+  });
+  assert.equal(request.authenticationStatus, "pass");
+  assert.equal(request.status, "rejected_subject");
+  assert.deepEqual(request.paidIds, ["12345678"]);
+  const plan = buildBackfillPlan([request], [row({ id: "watch", paidId: "12345678" })]);
+  assert.deepEqual(plan.applyCandidates, []);
+  assert.equal(plan.stats.eligibleRowCount, 0);
+});
+
 test("builds a privacy-safe plan for only unambiguous, date-eligible rows", () => {
   const receiptDate = new Date("2026-01-02T00:00:00.000Z");
   const receipts = [
