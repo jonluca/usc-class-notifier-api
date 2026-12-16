@@ -35,6 +35,40 @@ import {
 const getProfileNotificationPhone = async (database: PrismaClientType, user: { id: string; phone: string | null }) =>
   resolveNotificationPhone({ accountPhone: user.phone }) ?? (await getSavedNotificationPhone(database, user.id));
 
+// Another request can create the same profile or watch after our initial lookup.
+// Only recover when the exact requested row now exists. Never retry a write.
+async function createOrReadExisting<T>(insert: Promise<T>, find: () => Promise<T | null>) {
+  try {
+    return { row: await insert, inserted: true };
+  } catch (error) {
+    const uniqueConflict =
+      error instanceof Error &&
+      (("code" in error && error.code === "P2002") ||
+        error.message.includes(
+          "UNIQUE constraint failed: WatchedSection.semester, WatchedSection.studentId, WatchedSection.section",
+        ));
+    if (!uniqueConflict) {
+      throw error;
+    }
+    const row = await find();
+    if (!row) {
+      throw error;
+    }
+    return { row, inserted: false };
+  }
+}
+
+// Preserve the payment-free recovery state for older extension clients too.
+const publicDuplicateWatch = (email: string) => ({
+  alreadyWatching: true as const,
+  loginRequired: true as const,
+  email,
+  isVerifiedAccount: true,
+  isPaid: false,
+  showVenmoInfo: false,
+  paidId: "",
+});
+
 const optionalPhoneNumberSchema = z
   .string()
   .trim()
@@ -179,42 +213,28 @@ export const createUserRouter = (
             existingStudent = student;
           }
         } else {
-          student = await ctx.prisma.student.create({
-            data: {
-              email,
-              verificationKey: uuid(),
-              uscID: input.uscId,
-            },
-          });
+          const result = await createOrReadExisting(
+            ctx.prisma.student.create({ data: { email, verificationKey: uuid(), uscID: input.uscId } }),
+            () => ctx.prisma.student.findUnique({ where: { email } }),
+          );
+          student = result.row;
+          if (!result.inserted) {
+            existingStudent = student;
+          }
         }
       }
-      // now check if this student is already watching this section
+      const watchWhere = {
+        semester_studentId_section: { section: input.sectionNumber, studentId: student.id, semester: input.semester },
+      };
       const section = await ctx.prisma.watchedSection.findUnique({
-        where: {
-          semester_studentId_section: {
-            section: input.sectionNumber,
-            studentId: student.id,
-            semester: input.semester,
-          },
-        },
+        where: watchWhere,
         select: { id: true, cancelledAt: true },
       });
       const ownsStudent = ctx.user?.id === student.id;
 
       if (section) {
         if (!ownsStudent) {
-          return {
-            alreadyWatching: true as const,
-            loginRequired: true as const,
-            // Keep the 15.5.0 extension usable while 15.5.1 clears store
-            // review. These values disclose nothing beyond this request and
-            // ensure the old client shows a safe, payment-free recovery state.
-            email,
-            isVerifiedAccount: true,
-            isPaid: false,
-            showVenmoInfo: false,
-            paidId: "",
-          };
+          return publicDuplicateWatch(email);
         }
         const updatedSection = d1
           ? await (async () => {
@@ -330,8 +350,8 @@ export const createUserRouter = (
       const submittedPhone = ownsStudent || !existingStudent ? input.phone : undefined;
       const showVenmoInfo = !phoneSetupRequired && Boolean(submittedPhone || profilePhone);
 
-      const created = d1
-        ? await (async () => {
+      const insert = d1
+        ? (async () => {
             const id = await createD1Watch(d1, {
               studentId: student.id,
               section: input.sectionNumber,
@@ -341,7 +361,7 @@ export const createUserRouter = (
             });
             return ctx.prisma.watchedSection.findUniqueOrThrow({ where: { id }, include: { ClassInfo: true } });
           })()
-        : await ctx.prisma.$transaction(async (transaction) => {
+        : ctx.prisma.$transaction(async (transaction) => {
             // The schema's uniqueness constraint includes semester, but Venmo receipts
             // contain only paidId. Serialize allocation across every API instance so a
             // reference can never be reused by a different semester.
@@ -379,6 +399,23 @@ export const createUserRouter = (
               },
             });
           });
+      const { row: created, inserted } = await createOrReadExisting(insert, () =>
+        ctx.prisma.watchedSection.findUnique({ where: watchWhere, include: { ClassInfo: true } }),
+      );
+      if (!inserted) {
+        if (!ownsStudent) {
+          return publicDuplicateWatch(email);
+        }
+        return {
+          ...created,
+          alreadyWatching: true as const,
+          isVerifiedAccount: student.validAccount,
+          showVenmoInfo:
+            !created.isPaid &&
+            Boolean(resolveNotificationPhone({ sectionPhone: created.phoneOverride, accountPhone: profilePhone })),
+          email,
+        };
+      }
       await sendNowWatchingEmail({
         verificationKey: student.verificationKey,
         email: student.email,

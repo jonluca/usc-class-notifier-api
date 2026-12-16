@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { createTestWorker } from "../testWorker.ts";
 import { readFile } from "node:fs/promises";
 import { createD1TestClient } from "../../src/server/d1/testing.ts";
 import { GMAIL_OUTAGE_THRESHOLD_MS, SchedulerStore } from "./store.ts";
@@ -136,16 +137,19 @@ test("failure retries are bounded for catalog/Gmail and send jobs wait for their
       createTask({ kind: "availability", semester: "20271", department: "CSCI", scheduledAt: NOW }),
       createTask({ kind: "paid", scheduledAt: NOW }),
     ]);
+    const executions = new Map<string, number>();
     const dependencies = {
       store: f.store,
       alert: async () => {},
       now: () => NOW,
-      execute: async () => {
+      execute: async (task: SchedulerTask) => {
+        executions.set(task.id, (executions.get(task.id) ?? 0) + 1);
         throw new Error("synthetic private detail must not be logged");
       },
     };
     for (const task of tasks) {
-      for (const [index, queueAttempt] of [1, 10, 20].entries()) {
+      // A second copy can arrive with its own delivery counter after the first was acknowledged.
+      for (const [index, queueAttempt] of [1, 10, 20, 1].entries()) {
         const message = delivery(task, queueAttempt);
         await consumeMessage(message.message, f.env, dependencies);
         assert.deepEqual(
@@ -155,6 +159,7 @@ test("failure retries are bounded for catalog/Gmail and send jobs wait for their
             : { acknowledged: 1, retries: [] },
         );
       }
+      assert.equal(executions.get(task.id), task.kind === "catalog" || task.kind === "gmail" ? 3 : 1, task.kind);
     }
     const health = await f.store.health(NOW);
     assert.equal(health.counts.failed, 4);
@@ -253,7 +258,6 @@ test("send jobs still acknowledge handler failures when recording the failed led
 
 test("full scheduler bundle runs in workerd with authenticated disabled health and no outbound requests", async () => {
   const { build } = await import("esbuild");
-  const { Miniflare } = await import("miniflare");
   const { fileURLToPath } = await import("node:url");
   const { z } = await import("zod");
   const { builtinModules } = await import("node:module");
@@ -296,19 +300,16 @@ test("full scheduler bundle runs in workerd with authenticated disabled health a
   });
   let outbound = 0;
   const token = "synthetic-workerd-token-with-at-least-32-characters";
-  const mf = new Miniflare({
-    modules: [
-      { type: "ESModule", path: "worker.mjs", contents: bundle.outputFiles[0]!.text },
-      {
-        type: "CompiledWasm",
-        path: "query-compiler.wasm",
-        contents: await readFile(`${root}prisma/generated-d1-worker/internal/query_compiler_fast_bg.wasm`),
-      },
-    ],
-    compatibilityDate: "2026-07-30",
-    compatibilityFlags: ["nodejs_compat"],
-    d1Databases: { DB: "usc-scheduler-full-bundle-test" },
-    bindings: { SCHEDULER_TOKEN: token, APP_REVISION: "synthetic-revision", NODE_ENV: "production" },
+  const mf = createTestWorker({
+    script: bundle.outputFiles[0]!.text,
+    nodeCompat: true,
+    queryCompiler: await readFile(`${root}prisma/generated-d1-worker/internal/query_compiler_fast_bg.wasm`),
+    env: {
+      DB: { type: "d1", id: "usc-scheduler-full-bundle-test" },
+      SCHEDULER_TOKEN: { type: "text", value: token },
+      APP_REVISION: { type: "text", value: "synthetic-revision" },
+      NODE_ENV: { type: "text", value: "production" },
+    },
     outboundService: async () => {
       outbound++;
       throw new Error("Unexpected outbound request in disabled scheduler test");

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { createTestWorker } from "../testWorker.ts";
 import { createD1TestClient } from "../../src/server/d1/testing.ts";
 import { createD1PrismaClient } from "../../src/server/d1/client.ts";
 import { getD1Executor } from "../../src/server/d1/executor.ts";
@@ -84,7 +85,6 @@ test("native scheduler D1 preserves Prisma reads, millisecond dates and atomic g
 
 test("Cloudflare-generated Prisma executes against a native binding inside workerd across invocations", async () => {
   const { build } = await import("esbuild");
-  const { Miniflare } = await import("miniflare");
   const { readFile } = await import("node:fs/promises");
   const { fileURLToPath } = await import("node:url");
   const root = fileURLToPath(new URL("../../", import.meta.url));
@@ -131,18 +131,11 @@ test("Cloudflare-generated Prisma executes against a native binding inside worke
       },
     ],
   });
-  const mf = new Miniflare({
-    modules: [
-      { type: "ESModule", path: "worker.mjs", contents: bundle.outputFiles[0]!.text },
-      {
-        type: "CompiledWasm",
-        path: "query-compiler.wasm",
-        contents: await readFile(`${root}prisma/generated-d1-worker/internal/query_compiler_fast_bg.wasm`),
-      },
-    ],
-    compatibilityDate: "2026-07-30",
-    compatibilityFlags: ["nodejs_compat"],
-    d1Databases: { DB: "usc-native-worker-test" },
+  const mf = createTestWorker({
+    script: bundle.outputFiles[0]!.text,
+    nodeCompat: true,
+    queryCompiler: await readFile(`${root}prisma/generated-d1-worker/internal/query_compiler_fast_bg.wasm`),
+    env: { DB: { type: "d1", id: "usc-native-worker-test" } },
   });
   try {
     const native = await mf.getD1Database("DB");

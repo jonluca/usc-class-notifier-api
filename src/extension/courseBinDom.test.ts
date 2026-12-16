@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import test from "node:test";
 import { pathToFileURL } from "node:url";
-import { scrapeCourseBinSections, scrapeRegisteredSections } from "@/extension/courseBinDom";
+import { CourseBinTermError, scrapeCourseBinSections, scrapeRegisteredSections } from "@/extension/courseBinDom";
 
 interface ServerDomParser {
   parseFromString(html: string, type: "text/html"): Document;
@@ -76,7 +76,7 @@ const COURSE_BIN_FIXTURE = `
 test("scrapeRegisteredSections preserves br-separated meeting patterns in a detached document", async () => {
   const doc = await parseDetachedDocument(COURSE_BIN_FIXTURE);
 
-  assert.deepEqual(scrapeRegisteredSections(doc), [
+  assert.deepEqual(scrapeRegisteredSections(doc, "20271"), [
     {
       id: "12345",
       sessionId: "133",
@@ -102,27 +102,36 @@ test("scrapeRegisteredSections preserves br-separated meeting patterns in a deta
   ]);
 });
 
+test("calendar export rejects registrations from a different or missing WebReg term", async () => {
+  const doc = await parseDetachedDocument(COURSE_BIN_FIXTURE);
+  // This tab still shows Fall, but selecting Spring in another tab changed the server-side CourseBin.
+  assert.throws(() => scrapeRegisteredSections(doc, "20263"), CourseBinTermError);
+
+  doc.getElementById("activeTermTab")!.remove();
+  assert.throws(() => scrapeRegisteredSections(doc, "20271"), CourseBinTermError);
+});
+
 test("scrapeRegisteredSections aborts instead of silently creating a partial export", async () => {
   const mismatchedRows = COURSE_BIN_FIXTURE.replace("MWF<br>Th<br>", "MWF<br>");
   const doc = await parseDetachedDocument(mismatchedRows);
-  assert.throws(() => scrapeRegisteredSections(doc), /mismatched Time and Days rows/);
+  assert.throws(() => scrapeRegisteredSections(doc, "20271"), /mismatched Time and Days rows/);
 });
 
 test("scrapeRegisteredSections rejects an unknown registration-state shape", async () => {
   const changedState = COURSE_BIN_FIXTURE.replace("schedY_regY_12345", "registered_12345");
   const doc = await parseDetachedDocument(changedState);
-  assert.throws(() => scrapeRegisteredSections(doc), /unknown registration state/);
+  assert.throws(() => scrapeRegisteredSections(doc, "20271"), /unknown registration state/);
 });
 
 test("scrapeRegisteredSections accepts only explicit, internally consistent TBA meeting data", async () => {
   const oneSidedTba = COURSE_BIN_FIXTURE.replace("10:00am-10:50am", "TBA");
   const doc = await parseDetachedDocument(oneSidedTba);
-  assert.throws(() => scrapeRegisteredSections(doc), /incomplete meeting data/);
+  assert.throws(() => scrapeRegisteredSections(doc, "20271"), /incomplete meeting data/);
 
   const allTba = COURSE_BIN_FIXTURE.replace("10:00am-10:50am<br>02:00pm-03:50pm<br>", "TBA<br>")
     .replace("MWF<br>Th<br>", "TBA<br>")
     .replace("THH101<br>KAP145<br>", "TBD<br>");
-  const asyncSections = scrapeRegisteredSections(await parseDetachedDocument(allTba));
+  const asyncSections = scrapeRegisteredSections(await parseDetachedDocument(allTba), "20271");
   assert.equal(asyncSections.length, 1);
   assert.deepEqual(asyncSections[0]?.meetings, []);
 });
@@ -134,18 +143,18 @@ test("scrapeRegisteredSections treats a TBA time with an empty Days cell as no m
     "<span>MWF<br>Th<br></span>",
     "",
   );
-  const sections = scrapeRegisteredSections(await parseDetachedDocument(emptyDays));
+  const sections = scrapeRegisteredSections(await parseDetachedDocument(emptyDays), "20271");
   assert.equal(sections.length, 1);
   assert.deepEqual(sections[0]?.meetings, []);
 });
 
 test("scrapeRegisteredSections rejects a login page or incomplete registered-section result", async () => {
   const loginPage = await parseDetachedDocument("<html><title>USC Login</title></html>");
-  assert.throws(() => scrapeRegisteredSections(loginPage), /missing its registration summary/);
+  assert.throws(() => scrapeRegisteredSections(loginPage, "20271"), /missing its registration summary/);
 
   const wrongSummary = COURSE_BIN_FIXTURE.replace('courseBinStat">1', 'courseBinStat">2');
   const doc = await parseDetachedDocument(wrongSummary);
-  assert.throws(() => scrapeRegisteredSections(doc), /reported 2 registered sections, but 1 were parsed/);
+  assert.throws(() => scrapeRegisteredSections(doc, "20271"), /reported 2 registered sections, but 1 were parsed/);
 });
 
 const SCHEDULED_ROWS = `
@@ -187,7 +196,7 @@ test("scrapeCourseBinSections labels registered, scheduled and bin-only sections
   assert.deepEqual(sections[1]?.meetings, [{ days: ["TU"], start: "14:00", end: "16:50", location: undefined }]);
   // The calendar export still sees only the registered section.
   assert.deepEqual(
-    scrapeRegisteredSections(doc).map((section) => section.id),
+    scrapeRegisteredSections(doc, "20271").map((section) => section.id),
     ["12345"],
   );
 });

@@ -32,23 +32,16 @@ const defaultColDef: NonNullable<ColDef>[number] = {
   filter: true,
 };
 
+const isMonitoredSemester = (semester: string) => getValidSemesters().includes(semester);
+
 const NotifyButton = ({ data }: { data: Section }) => {
   const utils = api.useUtils();
   const { mutateAsync, isPending } = api.user.continueReceivingNotificationsForSection.useMutation();
-  const [currentYear] = useState(() => new Date().getFullYear());
 
-  if (!data || !data.notified) {
+  if (!data?.notified || !isMonitoredSemester(data.semester)) {
     return null;
   }
-  // check if it's in the past
-  const semester = data.semester;
-  if (semester) {
-    const year = semester.slice(0, 4);
-    // we could be smarter and do per semester but this is fine
-    if (parseInt(year) < currentYear) {
-      return null;
-    }
-  }
+
   const submit = async () => {
     await toast.promise(mutateAsync({ id: data.id }), {
       pending: "Re-notifying",
@@ -200,7 +193,6 @@ const PhoneOverride = ({ data, setup = false }: { data: Section; setup?: boolean
   );
 };
 
-const isCurrentPaymentSemester = (semester: string) => getValidSemesters().includes(semester);
 const hasValidPaymentNote = (paidId: string) => /^\d{8}$/.test(paidId);
 
 const PaymentNoteCell = ({ data }: { data: Section }) => {
@@ -208,7 +200,7 @@ const PaymentNoteCell = ({ data }: { data: Section }) => {
     return null;
   }
 
-  const isCurrentSemester = isCurrentPaymentSemester(data.semester);
+  const isCurrentSemester = isMonitoredSemester(data.semester);
   const validPaymentNote = hasValidPaymentNote(data.paidId);
   const helpUrl = buildPaymentHelpUrl({
     paidId: data.paidId,
@@ -218,7 +210,7 @@ const PaymentNoteCell = ({ data }: { data: Section }) => {
   });
 
   return (
-    <span className="flex h-full items-center gap-2">
+    <span className="flex h-full items-center gap-2 leading-4">
       <span className="font-mono text-xs font-semibold tracking-wide">
         {validPaymentNote ? data.paidId : "Unavailable"}
       </span>
@@ -283,9 +275,9 @@ const LegacyPaymentHelpCard = ({ data }: { data: Section }) => {
 
 const columns = [
   // { headerName: "Department", field: "ClassInfo.department" },
-  { headerName: "Section", field: "section", width: 100 },
+  { headerName: "Section", field: "section", width: 125 },
   { headerName: "Course", field: "ClassInfo.courseNumber", width: 120 },
-  { headerName: "Semester", field: "semester", initialSort: "desc", width: 137 },
+  { headerName: "Semester", field: "semester", initialSort: "desc", width: 165 },
   { headerName: "Notified", field: "notified", width: 90, filter: false },
   { headerName: "Payment note", field: "paidId", width: 220, cellRenderer: PaymentNoteCell },
   { headerName: "Phone", field: "notificationPhone", cellRenderer: PhoneOverride, width: 160 },
@@ -467,7 +459,7 @@ export default function Dashboard({
     );
   }
   return (
-    <div className={"flex flex-col h-full py-4 gap-4"}>
+    <div className="flex min-h-full flex-col gap-4 py-4">
       {isLoading && <LinearProgress />}
       {isAdmin && <AdminEmailSetter />}
       {userInfo && <h1>Welcome, {userInfo.email}</h1>}

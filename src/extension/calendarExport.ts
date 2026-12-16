@@ -64,7 +64,7 @@ function metadataRequest(termId: string, sections: RawSection[]): CalendarMetada
   };
 }
 
-async function loadCourseBin(): Promise<RawSection[]> {
+async function loadCourseBin(termId: string): Promise<RawSection[]> {
   const controller = new AbortController();
   const timeoutId = window.setTimeout(() => controller.abort(), COURSE_BIN_TIMEOUT_MS);
   try {
@@ -78,7 +78,7 @@ async function loadCourseBin(): Promise<RawSection[]> {
 
     const html = await response.text();
     const courseBinDoc = new DOMParser().parseFromString(html, "text/html");
-    return scrapeRegisteredSections(courseBinDoc);
+    return scrapeRegisteredSections(courseBinDoc, termId);
   } finally {
     window.clearTimeout(timeoutId);
   }
@@ -142,7 +142,7 @@ async function handleExportClick(button: HTMLButtonElement) {
       return;
     }
 
-    const registeredSections = await loadCourseBin();
+    const registeredSections = await loadCourseBin(termId);
     if (registeredSections.length === 0) {
       toast.error("No registered classes were found to export.");
       return;

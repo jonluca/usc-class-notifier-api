@@ -35,8 +35,13 @@ test("an existing email-only student can finish extension phone signup from the 
     semester,
     phone: "2135550199",
   };
-  const result = await extension.addWatchedClass(signup);
-  assert.equal(result.alreadyWatching, false);
+  const results = await Promise.all([extension.addWatchedClass(signup), extension.addWatchedClass(signup)]);
+  const result = results.find((response) => !response.alreadyWatching);
+  const duplicate = results.find((response) => response.alreadyWatching);
+  assert.ok(result);
+  assert.ok(duplicate && "loginRequired" in duplicate && duplicate.loginRequired);
+  assert.equal(duplicate.paidId, "");
+  assert.doesNotMatch(JSON.stringify(duplicate), /2135550199|extension-test-key/);
   assert.equal(result.showVenmoInfo, false);
   assert.equal(emails.length, 1);
   const [watch] = await owner.getWatchedClasses();

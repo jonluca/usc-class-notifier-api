@@ -205,6 +205,14 @@ export class CourseBinTermError extends Error {
   }
 }
 
+// Another WebReg tab can change the server's selected term without updating this tab.
+function assertCourseBinTerm(doc: Document, expectedTermId: string): void {
+  const fetchedTermId = parseSemesterTerm(doc.getElementById("activeTermTab")?.textContent);
+  if (!fetchedTermId || fetchedTermId !== expectedTermId) {
+    throw new CourseBinTermError();
+  }
+}
+
 function sectionStateOf(state: ActionState): CourseBinSectionState {
   if (state.registered) {
     return "registered";
@@ -216,13 +224,9 @@ function sectionStateOf(state: ActionState): CourseBinSectionState {
 // and scheduled sections are parsed strictly (a malformed one throws, same as the calendar export,
 // because a silently missing class would make the exam list look complete when it isn't). Sections
 // only sitting in the bin are parsed leniently: one with odd meeting data keeps empty meetings
-// rather than breaking the whole page, since v1 doesn't show them. Verify the response's term before
-// reading any sections: another WebReg tab may have changed the server's selected term.
+// rather than breaking the whole page, since v1 doesn't show them.
 export function scrapeCourseBinSections(doc: Document, expectedTermId: string): CourseBinSection[] {
-  const fetchedTermId = parseSemesterTerm(doc.getElementById("activeTermTab")?.textContent);
-  if (!fetchedTermId || fetchedTermId !== expectedTermId) {
-    throw new CourseBinTermError();
-  }
+  assertCourseBinTerm(doc, expectedTermId);
   const expectedRegistered = expectedRegisteredSectionCount(doc);
   const sections: CourseBinSection[] = [];
 
@@ -304,8 +308,9 @@ function expectedRegisteredSectionCount(doc: Document): number {
 // excluded. Parsing is intentionally strict: omitting a malformed registered section would make
 // the downloaded calendar look complete when it is not, so markup drift aborts the enhanced
 // export and lets its caller fall back to USC's official exporter.
-export function scrapeRegisteredSections(doc: Document): RawSection[] {
+export function scrapeRegisteredSections(doc: Document, expectedTermId: string): RawSection[] {
   const expectedCount = expectedRegisteredSectionCount(doc);
+  assertCourseBinTerm(doc, expectedTermId);
   const sections: RawSection[] = [];
 
   for (const coursePanel of doc.querySelectorAll(".accordion-content-area")) {

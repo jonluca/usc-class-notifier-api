@@ -534,6 +534,40 @@ test("a public retry with a phone cannot edit an existing watch or resend an own
   assert.equal(fixture.emails.length, 0);
 });
 
+test("a concurrent profile creation does not give the second signup permission to set a phone", async (context) => {
+  const fixture = createSignupFixture(context, { savedPhone: null });
+  let reads = 0;
+  Object.assign(fixture.client.student, {
+    findUnique: async () => (reads++ === 0 ? null : fixture.profile),
+    create: async () => {
+      throw Object.assign(new Error("Duplicate email"), { code: "P2002" });
+    },
+  });
+  const result = await fixture.caller().addWatchedClass({ ...signup, phone: "(213) 555-0199" });
+  assert.equal(result.paidId, "");
+  assert.equal(fixture.creates[0]?.data.phoneOverride, undefined);
+  assert.equal(fixture.emails[0]?.phoneSetupWatchId, section.id);
+});
+
+test("a concurrent watch insert uses the owner's existing alert and propagates unrelated collisions", async (context) => {
+  const fixture = createSignupFixture(context, { savedPhone: null });
+  let competingWatch: typeof section | null = null;
+  Object.assign(fixture.client.watchedSection, {
+    findUnique: async (args: Prisma.WatchedSectionFindUniqueArgs) => (args.include ? competingWatch : null),
+    create: async () => {
+      throw Object.assign(new Error("Unique constraint failed"), { code: "P2002" });
+    },
+  });
+  const caller = fixture.caller(fixture.profile);
+  await assert.rejects(caller.addWatchedClass(signup), /Unique constraint failed/);
+  competingWatch = { ...section, isPaid: true };
+  const result = await caller.addWatchedClass(signup);
+  assert.equal(result.alreadyWatching, true);
+  assert.equal(result.isPaid, true);
+  assert.equal(result.paidId, section.paidId);
+  assert.equal(fixture.emails.length, 0);
+});
+
 test("authenticated signup retains a supplied section override over account and sibling numbers", async (context) => {
   const fixture = createSignupFixture(context, { accountPhone: "+12135550101" });
   const result = await fixture.caller(fixture.profile).addWatchedClass({ ...signup, phone: "(213) 555-0199" });

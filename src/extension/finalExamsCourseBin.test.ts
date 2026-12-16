@@ -59,7 +59,7 @@ test("real CourseBin: a TBA section with an empty Days cell has no meetings inst
   assert.equal(quiz?.type, "Quiz");
   assert.deepEqual(quiz?.meetings, []);
   // The calendar export shares this parser; nothing is registered in this capture.
-  assert.deepEqual(scrapeRegisteredSections(doc), []);
+  assert.deepEqual(scrapeRegisteredSections(doc, "20271"), []);
 });
 
 test("real CourseBin: registered + scheduled sections resolve against Spring 2027", async () => {

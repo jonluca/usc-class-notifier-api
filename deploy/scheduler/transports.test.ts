@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { createTestWorker } from "../testWorker.ts";
 import { createElement } from "react";
+import { Response as WorkerResponse } from "miniflare";
 import { sendWorkerMessage } from "./twilio.ts";
 import { sendWorkerEmail } from "./sendEmail.ts";
 
@@ -113,7 +115,6 @@ test("Worker SES rejects absent secrets, never retries and excludes provider dat
 
 test("native workerd renders email and signs SES over fetch, without Node credentials or real sends", async () => {
   const { build } = await import("esbuild");
-  const { Miniflare } = await import("miniflare");
   const { fileURLToPath } = await import("node:url");
   const root = fileURLToPath(new URL("../../", import.meta.url));
   const bundle = await build({
@@ -156,12 +157,10 @@ test("native workerd renders email and signs SES over fetch, without Node creden
   let smsCalls = 0;
   let emailFails = false;
   let simulationError: Error | undefined;
-  const mf = new Miniflare({
-    modules: true,
+  const mf = createTestWorker({
     script: bundle.outputFiles[0]!.text,
-    compatibilityDate: "2026-07-30",
-    compatibilityFlags: ["nodejs_compat"],
-    outboundService: async (request: Request) => {
+    nodeCompat: true,
+    outboundService: async (request) => {
       try {
         const url = new URL(request.url);
         assert.equal(request.method, "POST");
@@ -174,12 +173,12 @@ test("native workerd renders email and signs SES over fetch, without Node creden
           assert.equal(form.get("Message.Subject.Data"), "Worker subject");
           assert.match(form.get("Message.Body.Html.Data") ?? "", /Synthetic Worker email/);
           if (emailFails) {
-            return new Response(
+            return new WorkerResponse(
               "<ErrorResponse><Error><Type>Receiver</Type><Code>ServiceUnavailable</Code><Message>recipient@example.invalid synthetic-secret</Message></Error><RequestId>synthetic-request</RequestId></ErrorResponse>",
               { status: 503, headers: { "content-type": "text/xml" } },
             );
           }
-          return new Response(
+          return new WorkerResponse(
             '<SendEmailResponse xmlns="http://ses.amazonaws.com/doc/2010-12-01/"><SendEmailResult><MessageId>synthetic-message</MessageId></SendEmailResult><ResponseMetadata><RequestId>synthetic-request</RequestId></ResponseMetadata></SendEmailResponse>',
             { headers: { "content-type": "text/xml" } },
           );
@@ -188,7 +187,7 @@ test("native workerd renders email and signs SES over fetch, without Node creden
         smsCalls++;
         assert.equal(form.get("To"), "+12135550123");
         assert.equal(form.get("Body"), "Synthetic Worker SMS");
-        return Response.json({ sid: `SM${"3".repeat(32)}` }, { status: 201 });
+        return WorkerResponse.json({ sid: `SM${"3".repeat(32)}` }, { status: 201 });
       } catch (error) {
         simulationError = error instanceof Error ? error : new Error("Simulation failed");
         throw error;

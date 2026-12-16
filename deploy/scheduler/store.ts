@@ -7,6 +7,7 @@ export const SCHEDULER_RETENTION_MS = 14 * 24 * 60 * 60 * 1000;
 export const GMAIL_OUTAGE_THRESHOLD_MS = 60 * 60 * 1000;
 const completedGmailScan = "kind = 'gmail' AND status = 'completed' AND json_type(summaryJSON, '$.hasMore') = 'false'";
 const epoch = z.number().int().nonnegative().safe();
+const attemptCount = z.number().int().positive();
 const identity = z.string().min(1).max(256);
 const claimSchema = z.object({ id: identity, kind: identity, scope: identity, scheduledAt: epoch }).strict();
 const summarySchema = z.record(
@@ -17,14 +18,14 @@ export type SchedulerSummary = z.infer<typeof summarySchema>;
 export type SchedulerClaim = z.infer<typeof claimSchema>;
 export type SchedulerClaimResult =
   | { status: "claimed"; token: string; attempts: number }
-  | { status: "completed" | "busy" };
+  | { status: "completed" | "exhausted" | "busy" };
 const runSchema = z.object({
   id: identity,
   kind: identity,
   scope: identity,
   scheduledAt: epoch,
   status: z.enum(["running", "completed", "failed"]),
-  attempts: z.number().int().positive(),
+  attempts: attemptCount,
   startedAt: epoch,
   finishedAt: epoch.nullable(),
   summaryJSON: z.string().nullable(),
@@ -54,20 +55,28 @@ export class SchedulerStore {
     return rows[0]?.enabled === 1;
   }
 
-  async claim(input: SchedulerClaim, now = Date.now()): Promise<SchedulerClaimResult> {
+  async claim(
+    input: SchedulerClaim,
+    now = Date.now(),
+    maxAttempts = Number.MAX_SAFE_INTEGER,
+  ): Promise<SchedulerClaimResult> {
     const job = claimSchema.parse(input);
     epoch.parse(now);
+    attemptCount.parse(maxAttempts);
     const expiresAt = epoch.parse(now + SCHEDULER_LEASE_MS);
     const token = randomUUID();
     const result = await this.executor.batch([
       {
+        // A separately delivered copy can outlive the last failed attempt. Reject it
+        // before taking a lease or clearing that failure's alert reservation details.
         sql: `INSERT INTO SchedulerLease(scope, owner, expiresAt)
           SELECT ?, ?, ? WHERE EXISTS (SELECT 1 FROM SchedulerControl WHERE id = 'scheduler' AND enabled = 1)
             AND NOT EXISTS (SELECT 1 FROM SchedulerRun WHERE id = ? AND
-              (status = 'completed' OR kind <> ? OR scope <> ? OR scheduledAt <> ?))
+              (status = 'completed' OR (status = 'failed' AND attempts >= ?)
+                OR kind <> ? OR scope <> ? OR scheduledAt <> ?))
           ON CONFLICT(scope) DO UPDATE SET owner = excluded.owner, expiresAt = excluded.expiresAt
           WHERE SchedulerLease.expiresAt <= ?`,
-        params: [job.scope, token, expiresAt, job.id, job.kind, job.scope, job.scheduledAt, now],
+        params: [job.scope, token, expiresAt, job.id, maxAttempts, job.kind, job.scope, job.scheduledAt, now],
       },
       {
         sql: `UPDATE SchedulerRun SET status = 'failed', finishedAt = ?, errorCode = 'lease_expired'
@@ -93,7 +102,10 @@ export class SchedulerStore {
     ]);
     const row = result[3]?.results[0];
     if (row?.status === "running" && row.token === token) {
-      return { status: "claimed", token, attempts: z.number().int().positive().parse(row.attempts) };
+      return { status: "claimed", token, attempts: attemptCount.parse(row.attempts) };
+    }
+    if (row?.status === "failed" && attemptCount.parse(row.attempts) >= maxAttempts) {
+      return { status: "exhausted" };
     }
     return { status: row?.status === "completed" ? "completed" : "busy" };
   }

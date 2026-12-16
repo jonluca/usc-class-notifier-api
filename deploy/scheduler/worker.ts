@@ -205,12 +205,18 @@ export async function consumeMessage(
     message.ack();
     return;
   }
-  const claim = await store.claim({ id: task.id, kind: task.kind, scope, scheduledAt: task.scheduledAt }, now());
+  // Retry idempotent reconciliation tasks. Sending jobs wait for the next Cron slot.
+  const maxAttempts = task.kind === "catalog" || task.kind === "gmail" ? 3 : 1;
+  const claim = await store.claim(
+    { id: task.id, kind: task.kind, scope, scheduledAt: task.scheduledAt },
+    now(),
+    maxAttempts,
+  );
   if (claim.status !== "claimed") {
-    if (claim.status === "completed") {
-      message.ack();
-    } else {
+    if (claim.status === "busy") {
       message.retry({ delaySeconds: 60 });
+    } else {
+      message.ack();
     }
     return;
   }
@@ -238,7 +244,7 @@ export async function consumeMessage(
       event("usc_scheduler_ledger_failed", { kind: task.kind });
     }
     event("usc_scheduler_failed", { kind: task.kind, code });
-    if (task.kind === "gmail" && claim.attempts >= 3 && failureRecorded) {
+    if (task.kind === "gmail" && claim.attempts >= maxAttempts && failureRecorded) {
       try {
         if (await store.claimAlert(task.id, now())) {
           await (dependencies.alert ?? alertGmailFailure)(code);
@@ -247,9 +253,7 @@ export async function consumeMessage(
         event("usc_scheduler_alert_failed", { kind: task.kind });
       }
     }
-    // Read/idempotent reconciliation tasks may retry. Sending jobs retain the
-    // normal next-Cron retry cadence rather than adding immediate send retries.
-    if ((task.kind === "catalog" || task.kind === "gmail") && claim.attempts < 3) {
+    if (claim.attempts < maxAttempts) {
       message.retry({ delaySeconds: 60 });
     } else {
       message.ack();

@@ -2,7 +2,7 @@
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
-import { Miniflare } from "miniflare";
+import { createTestWorker } from "../../../deploy/testWorker.ts";
 import { createD1PrismaClient } from "./client.ts";
 import { createRemoteD1Binding } from "./remote.ts";
 
@@ -16,12 +16,12 @@ export async function createD1TestClient(options: { installGuards?: boolean } = 
     platform: "browser",
     target: "es2022",
   });
-  const mf = new Miniflare({
-    modules: true,
+  const mf = createTestWorker({
     script: bundle.outputFiles[0]!.text,
-    compatibilityDate: "2026-07-30",
-    d1Databases: { DB: "usc-local-test" },
-    bindings: { D1_GATEWAY_TOKEN: token },
+    env: {
+      DB: { type: "d1", id: "usc-local-test" },
+      D1_GATEWAY_TOKEN: { type: "text", value: token },
+    },
   });
   const native = await mf.getD1Database("DB");
   // D1 exec splits input by lines; each complete migration statement is submitted
