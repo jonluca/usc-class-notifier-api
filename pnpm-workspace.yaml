@@ -5,6 +5,8 @@ allowBuilds:
   prisma: true
 
 minimumReleaseAge: 1440
+minimumReleaseAgeExclude:
+  - node@26.15.1
 
 overrides:
   adm-zip: 0.6.1
