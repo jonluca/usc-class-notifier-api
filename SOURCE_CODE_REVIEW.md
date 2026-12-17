@@ -4,7 +4,7 @@ The submitted Firefox extension is built from this source archive with WXT. It d
 
 ## Requirements
 
-- Node.js 26.15.0
+- Node.js 26.15.1
 - pnpm 12.29.0, as pinned in `package.json`
 - Network access to the public npm registry
 
