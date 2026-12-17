@@ -21,7 +21,7 @@
     "refresh-rmp": "tsx jobs/refreshRmpData.ts && oxfmt src/data",
     "dev:extension": "NODE_ENV=development wxt",
     "dev:firefox": "NODE_ENV=development wxt -b firefox --mv3",
-    "build": "NODE_ENV=production next build",
+    "build": "node --version && NODE_ENV=production next build",
     "heroku-build": "NODE_ENV=production next build --webpack",
     "build:extension": "pnpm run build:chrome && pnpm run build:edge && pnpm run build:firefox && pnpm run build:safari",
     "build:chrome": "NODE_ENV=production wxt build -b chrome --mv3",
@@ -109,8 +109,8 @@
     "zod": "^4.6.7",
     "zustand": "^5.1.0"
   },
-  "engines": {
-    "node": "^22.19.0 || ^24.11.0 || >=26.15.1"
+  "volta": {
+    "node": "26.15.1"
   },
   "packageManager": "pnpm@12.29.0",
   "postcss": {
