@@ -1,59 +1,18 @@
-import { splitDays } from "@/extension/utils";
-import { parseScheduleDocument, type Schedule } from "@/extension/scheduleDocument";
-import { parseTimeRange } from "@/extension/courseBinScrape";
+import type { Schedule } from "@/extension/scheduleDocument";
+import {
+  findOverlaps,
+  readSectionMeetings,
+  sectionRowName,
+  sectionRowValue,
+  sectionRows,
+  type WeeklyMeeting,
+  weeklyMeetings,
+} from "@/extension/weekSchedule";
 import $ from "jquery";
 import { insertAllOverlap } from "./insert-class-info";
 
 export { parseScheduleDocument } from "@/extension/scheduleDocument";
 export type { Schedule, ScheduleEntry } from "@/extension/scheduleDocument";
-
-const USC_TIMEZONE = "America/Los_Angeles";
-const uscDayFormatter = new Intl.DateTimeFormat("en-US", {
-  weekday: "long",
-  timeZone: USC_TIMEZONE,
-});
-const uscTimeFormatter = new Intl.DateTimeFormat("en-US", {
-  hour: "2-digit",
-  minute: "2-digit",
-  hourCycle: "h23",
-  timeZone: USC_TIMEZONE,
-});
-function parseScheduleDate(dateLike: string | Date) {
-  if (dateLike instanceof Date) {
-    return Number.isNaN(dateLike.getTime()) ? null : dateLike;
-  }
-  const microsoftJsonDateMatch = dateLike.match(/\/Date\((\d+)(?:[-+]\d+)?\)\//);
-  if (microsoftJsonDateMatch) {
-    const parsedDate = new Date(Number(microsoftJsonDateMatch[1]));
-    return Number.isNaN(parsedDate.getTime()) ? null : parsedDate;
-  }
-  const parsedDate = new Date(dateLike);
-  return Number.isNaN(parsedDate.getTime()) ? null : parsedDate;
-}
-
-function formatScheduleDayInLosAngeles(dateLike: string | Date) {
-  const parsedDate = parseScheduleDate(dateLike);
-  if (!parsedDate) {
-    return null;
-  }
-  return uscDayFormatter.format(parsedDate);
-}
-
-function formatScheduleTimeInLosAngeles(dateLike: string | Date) {
-  const parsedDate = parseScheduleDate(dateLike);
-  if (!parsedDate) {
-    return null;
-  }
-  return uscTimeFormatter.format(parsedDate);
-}
-
-export async function getCurrentSchedule(): Promise<Schedule | null> {
-  const response = await fetch("https://webreg.usc.edu/Calendar");
-  if (!response.ok) {
-    return null;
-  }
-  return parseScheduleDocument(await response.text());
-}
 
 function addConflictOverlay(row: HTMLElement, name: string) {
   const addToCourseBin = $(row).find(".addtomycb, .add-to-course-bin")[0];
@@ -90,88 +49,40 @@ function addConflictOverlay(row: HTMLElement, name: string) {
 }
 
 export function parseSchedule(data: Schedule) {
-  if (!data || !data.Data || !data.Data.length) {
-    return;
-  }
-  const currentScheduleArr: {
-    day: string[];
-    start: string;
-    end: string;
-    section: string;
-    classname: string;
-  }[] = [];
-  for (const singleClass of data.Data) {
-    const startDay = formatScheduleDayInLosAngeles(singleClass.Start);
-    const startTime = formatScheduleTimeInLosAngeles(singleClass.Start);
-    const endTime = formatScheduleTimeInLosAngeles(singleClass.End);
-    if (!startDay || !startTime || !endTime) {
-      continue;
-    }
-    const classInfo = singleClass.Title.split(" ");
-    const [className, sectionName] = classInfo;
-    if (!className || !sectionName) {
-      continue;
-    }
-    const time = {
-      day: [startDay],
-      start: startTime,
-      end: endTime,
-      section: sectionName.slice(1, -2),
-      classname: className,
-    };
-    currentScheduleArr.push(time);
-  }
+  markScheduleOverlaps(weeklyMeetings(data));
+}
+
+export function markScheduleOverlaps(meetings: WeeklyMeeting[]) {
   //bail if no classes
-  if (currentScheduleArr.length === 0) {
+  if (meetings.length === 0) {
     return;
   }
   //Iterate over every div. The layout of webreg is alternating divs for class name/code and then its content
   $(".accordion-content-area").each(function () {
     let doAllSectionsOverlap = true;
+    let hasOverlap = false;
     const sections = $(this).find(".section");
 
     sections.each(function () {
       try {
-        const rows = $(this).find(".section_row").toArray();
-        //Get hours for current section
-        const secHours = parseTimeRange(
-          rows
-            .find((r) => r.innerText.includes("Time:"))
-            ?.innerText?.replace("Time: ", "")
-            ?.trim(),
-        );
-        if (!secHours) {
+        const rows = sectionRows(this);
+        const { meetings: patterns } = readSectionMeetings(rows, (error) => console.error(error));
+        if (!patterns.length) {
           doAllSectionsOverlap = false;
           return;
         }
-        //Get days for class for current section
-        let secDays = rows.find((r) => r.innerText.includes("Days:"))?.innerText;
-        secDays = secDays?.replace("Days: ", "")?.trim();
-        const days = splitDays(secDays);
-        //Get section name to compare if you already have that class
-        let secName = rows.find((r) => r.innerText.includes("Section:"))?.innerText;
-        secName = secName?.replace("Section: ", "")?.trim() || "";
-        //Get section name to compare if you already have that class
-
-        for (const currClass of currentScheduleArr) {
-          if (secName.startsWith(currClass.section)) {
-            continue;
-          }
-          for (const currClassDay of currClass.day) {
-            const secDay = days.find((d) => d === currClassDay);
-            if (!secDay) {
-              continue;
-            }
-            // Both ranges use fixed-width HH:mm in USC's local time; touching endpoints do not overlap.
-            if (currClass.start < secHours.end && secHours.start < currClass.end) {
-              addConflictOverlay(this, currClass.classname);
-              return;
-            }
-          }
+        const name = sectionRowName(rows);
+        // Keep calendar order even when the first conflict is in a later line of the section.
+        const overlaps = new Set(
+          patterns.flatMap((pattern) => findOverlaps({ name, type: undefined, ...pattern }, meetings)),
+        );
+        const firstOverlap = meetings.find((meeting) => overlaps.has(meeting));
+        if (firstOverlap) {
+          hasOverlap = true;
+          addConflictOverlay(this, firstOverlap.course);
+          return;
         }
-        let secType = rows.find((r) => r.innerText.includes("Type:"))?.innerText;
-        secType = secType?.replace("Type: ", "")?.trim();
-        if (secType?.startsWith("Lecture")) {
+        if (sectionRowValue(rows, "Type")?.startsWith("Lecture")) {
           doAllSectionsOverlap = false;
         }
       } catch (e) {
@@ -179,11 +90,11 @@ export function parseSchedule(data: Schedule) {
         console.error(e);
       }
     });
-    if (doAllSectionsOverlap) {
+    if (hasOverlap && doAllSectionsOverlap) {
       insertAllOverlap(this);
     }
   });
-  $(".warning")
+  $(".usc-helper-conflict-button")
     .off(".usc-helper-conflict")
     .on("mouseenter.usc-helper-conflict", function () {
       // if it has the notify class, set the value to "Notify Me"
