@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useState, useSyncExternalStore } from "react";
 import { initExtension } from "@/extension/extension";
 import { AppContext, context, useScheduleHelperContext } from "@/extension/context";
 import { CssBaseline } from "@mui/material";
@@ -20,6 +20,8 @@ import {
 } from "@/extension/storage";
 import { WeekPreview, isTopFrame, shouldShowWeekPreview } from "@/extension/WeekPreview";
 import { shouldEnableDarkMode } from "@/extension/darkMode";
+import { getCurrentTerm } from "@/extension/getCurrentTerm";
+import { resetScheduleLoad, subscribeToScheduleTerm } from "@/extension/scheduleSource";
 
 const LOCATION_CHANGE_EVENT = "usc-schedule-helper:locationchange";
 
@@ -99,8 +101,12 @@ const ExtensionLogic = () => {
   // Read here rather than passed through initExtension, so turning it on or off never re-runs the extension.
   const [showWeekPreview, , showWeekPreviewLoaded] = useStorageItem(showWeekPreviewStorage, true);
   const href = useLocationHref();
+  const termId = useSyncExternalStore(subscribeToScheduleTerm, getCurrentTerm);
   const selectedClass = useScheduleHelperContext((state) => state.selectedClass);
   const finalExamsOpen = useFinalExamsModalOpen();
+
+  // Drop the shared request even if the next page has no calendar consumers. Keep it across display changes.
+  useEffect(() => resetScheduleLoad, [enabled, href, termId]);
 
   useEffect(() => {
     if (!enabledLoaded || !showConflictsLoaded || !showUnitsLoaded || !darkModeLoaded) {
@@ -119,6 +125,7 @@ const ExtensionLogic = () => {
     enabled,
     enabledLoaded,
     href,
+    termId,
     showConflicts,
     showConflictsLoaded,
     showUnits,
@@ -133,7 +140,7 @@ const ExtensionLogic = () => {
         showWeekPreviewLoaded &&
         darkModeLoaded &&
         shouldShowWeekPreview({ enabled, showWeekPreview, href, topFrame: isTopFrame() }) && (
-          <WeekPreview darkMode={shouldEnableDarkMode({ enabled, darkMode }, href)} href={href} />
+          <WeekPreview key={termId} darkMode={shouldEnableDarkMode({ enabled, darkMode }, href)} href={href} />
         )}
     </>
   );

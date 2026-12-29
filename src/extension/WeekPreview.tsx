@@ -19,7 +19,7 @@ import type { MeetingStatus, WeeklyMeeting } from "@/extension/weekSchedule";
 export function isCourseSearchPage(href: string): boolean {
   try {
     const url = new URL(href);
-    return url.hostname === "webreg.usc.edu" && url.pathname.toLowerCase().startsWith("/courses");
+    return url.hostname === "webreg.usc.edu" && /^\/courses(?:\/|$)/i.test(url.pathname);
   } catch {
     return false;
   }
@@ -70,7 +70,6 @@ export function useSharedSchedule(href: string): LoadState {
 
 /** Full-size drawer: 330px wide, 23px per hour. Smaller windows get a smaller drawer (see `fitDrawer`). */
 const DRAWER_WIDTH = 330;
-const MIN_DRAWER_WIDTH = 250;
 const PX_PER_HOUR = 23;
 const MIN_PX_PER_HOUR = 12;
 /** Space the drawer takes besides the hour grid: tab, toolbar, day header, legend and padding. */
@@ -91,7 +90,7 @@ export interface DrawerFit {
  * window for the rows you're pointing at. Below the minimum hour height the drawer scrolls instead.
  */
 export function fitDrawer(viewport: { width: number; height: number }, hours: number): DrawerFit {
-  const width = Math.max(MIN_DRAWER_WIDTH, Math.min(DRAWER_WIDTH, viewport.width - 2 * EDGE));
+  const width = Math.max(0, Math.min(DRAWER_WIDTH, viewport.width - 2 * EDGE));
   const room = Math.floor((viewport.height / 2 - DRAWER_CHROME) / Math.max(hours, 1));
   const pxPerHour = Math.max(MIN_PX_PER_HOUR, Math.min(PX_PER_HOUR, room));
   return { width, pxPerHour, labelEvery: Math.ceil(HOUR_LABEL_SPACE / pxPerHour) };
@@ -216,6 +215,9 @@ export function statusMessage(state: LoadState): string | null {
         ? "Couldn't tell which term this page is for."
         : "Couldn't load your calendar from WebReg right now.";
     case "ready":
+      if (state.incomplete) {
+        return "Some calendar entries couldn't be read. There may be other conflicts.";
+      }
       return state.meetings.length === 0 ? "No classes on your calendar for this term yet." : null;
   }
 }
@@ -269,8 +271,8 @@ const shortDays = (days: string[]) => days.map(shortDayName).join("/");
 export function hoverMessage(
   hovered: HoveredSection | null,
   summary: PreviewSummary | undefined,
-  scheduleReady: boolean,
-): { text: string; tone: "fits" | "overlaps" | "neutral"; drawn: boolean } | null {
+  schedule: LoadState,
+): { text: string; tone: "fits" | "overlaps" | "neutral" } | null {
   if (!hovered) {
     return null;
   }
@@ -279,29 +281,30 @@ export function hoverMessage(
     return {
       text: hovered.unreadable ? `${label}: couldn't read its meeting time.` : `${label}: no set meeting time.`,
       tone: "neutral",
-      drawn: false,
     };
   }
   const when = hovered.meetings
     .map((m) => `${shortDays(m.days)} ${formatTimeRange(m.time.start, m.time.end)}`)
     .join(", ");
-  if (!scheduleReady || !summary) {
+  if (schedule.status !== "ready" || !summary) {
     return {
       text: `${label} · ${when}. Can't check it against your calendar right now.`,
       tone: "neutral",
-      drawn: false,
     };
   }
   if (summary.alreadyScheduled) {
-    return { text: `${label} is already on your calendar.`, tone: "neutral", drawn: false };
+    return { text: `${label} is already on your calendar.`, tone: "neutral" };
+  }
+  if ((hovered.unreadable || schedule.incomplete) && !summary.overlaps.length) {
+    return { text: `${label}: couldn't check all meeting times.`, tone: "neutral" };
   }
   if (summary.overlaps.length === 0) {
-    return { text: `${label} · ${when} · Fits your week.`, tone: "fits", drawn: true };
+    return { text: `${label} · ${when} · Fits your week.`, tone: "fits" };
   }
   const clashes = summary.overlaps
     .map((m) => `${m.course} (${shortDayName(m.day)} ${formatTimeRange(m.start, m.end)})`)
     .join(", ");
-  return { text: `${label} · ${when} · Overlaps ${clashes}.`, tone: "overlaps", drawn: true };
+  return { text: `${label} · ${when} · Overlaps ${clashes}.`, tone: "overlaps" };
 }
 
 const visuallyHidden: CSSProperties = {
@@ -354,7 +357,7 @@ export function WeekPreview({ darkMode, href }: { darkMode: boolean; href: strin
   }, [meetings, preview]);
   const fit = fitDrawer(viewport, hours);
   const grid = useMemo(() => buildWeekGrid(meetings, fit.pxPerHour, preview), [meetings, fit.pxPerHour, preview]);
-  const hoverStatus = hoverMessage(hovered, grid.preview, schedule.status === "ready");
+  const hoverStatus = hoverMessage(hovered, grid.preview, schedule);
   const courseCount = new Set(meetings.map((m) => `${m.course} ${m.section}`)).size;
   const message = statusMessage(schedule);
 
@@ -420,8 +423,9 @@ export function WeekPreview({ darkMode, href }: { darkMode: boolean; href: strin
         display: "inline-flex",
         alignItems: "center",
         gap: 7,
-        border: `1px solid ${theme.frame}`,
-        borderBottom: isOpen ? `1px solid ${theme.surface}` : 0,
+        borderStyle: "solid",
+        borderWidth: isOpen ? 1 : "1px 1px 0",
+        borderColor: isOpen ? `${theme.frame} ${theme.frame} ${theme.surface}` : theme.frame,
         borderRadius: "3px 3px 0 0",
         background: theme.surface,
         color: theme.text,
@@ -498,10 +502,11 @@ export function WeekPreview({ darkMode, href }: { darkMode: boolean; href: strin
         style={{
           ...base,
           background: theme.surface,
-          border: `1px solid ${theme.frame}`,
-          borderBottom: 0,
+          borderStyle: "solid",
+          borderWidth: "1px 1px 0",
+          borderColor: theme.frame,
           boxShadow: theme.shadow,
-          maxHeight: "calc(100vh - 44px)",
+          maxHeight: "calc(50vh - 32px)",
           overflowY: "auto",
         }}
       >
@@ -564,8 +569,9 @@ export function WeekPreview({ darkMode, href }: { darkMode: boolean; href: strin
                   flex: 1,
                   display: "grid",
                   gridTemplateColumns: `repeat(${grid.days.length}, minmax(0, 1fr))`,
-                  border: `1px solid ${theme.gridLine}`,
-                  borderBottom: 0,
+                  borderStyle: "solid",
+                  borderWidth: "1px 1px 0",
+                  borderColor: theme.gridLine,
                   background: theme.bar,
                 }}
               >
@@ -645,6 +651,7 @@ export function WeekPreview({ darkMode, href }: { darkMode: boolean; href: strin
                       data-course={block.course}
                       data-kind={block.kind}
                       data-status={block.status ?? ""}
+                      title={`${block.course} ${block.section} · ${grid.shortDays[block.dayIndex]} ${block.timeLabel}`}
                       style={text(look.text, {
                         position: "absolute",
                         left: `calc(${block.dayIndex * column + block.lane * laneWidth}% + 1px)`,
@@ -686,8 +693,8 @@ export function WeekPreview({ darkMode, href }: { darkMode: boolean; href: strin
           <div aria-live="polite" data-testid="hover-status" style={visuallyHidden}>
             {hoverStatus?.text ?? ""}
           </div>
-          {/* Shown only when nothing can be drawn, so an empty preview doesn't look like the extension broke. */}
-          {hoverStatus && !hoverStatus.drawn ? (
+          {/* Explain why the preview can't give a definite answer. */}
+          {hoverStatus?.tone === "neutral" ? (
             <div
               aria-hidden="true"
               data-testid="hover-note"

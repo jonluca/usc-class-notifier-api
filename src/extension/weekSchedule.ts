@@ -1,35 +1,25 @@
 // Pure schedule model shared by the course-page "Overlaps X" markers and the week preview.
 // No jQuery and no page writes: callers decide what to do with the results.
-import { parseTimeRange } from "@/extension/courseBinScrape";
+import { parseDays, parseTimeRange } from "@/extension/courseBinScrape";
 import type { Schedule } from "@/extension/scheduleDocument";
 
-// Moved verbatim from utils.ts (unchanged behavior: unmapped letters such as Saturday's are kept as-is).
+const DAY_NAMES = new Map([
+  ["MO", "Monday"],
+  ["TU", "Tuesday"],
+  ["WE", "Wednesday"],
+  ["TH", "Thursday"],
+  ["FR", "Friday"],
+  ["SA", "Saturday"],
+  ["SU", "Sunday"],
+]);
+
+/** Use the same WebReg tokens as calendar export. Never interpret part of an unknown code as a weekday. */
 export function splitDays(days: string | undefined) {
-  if (!days) {
+  try {
+    return [...new Set(parseDays(days).map((code) => DAY_NAMES.get(code)!))];
+  } catch {
     return [];
   }
-  //Split Thursday first because otherwise it'll get split on Tuesday
-  const split = days.replace("Th", "D").split("");
-  for (let i = 0; i < split.length; i++) {
-    switch (split[i]) {
-      case "M":
-        split[i] = "Monday";
-        break;
-      case "T":
-        split[i] = "Tuesday";
-        break;
-      case "W":
-        split[i] = "Wednesday";
-        break;
-      case "D":
-        split[i] = "Thursday";
-        break;
-      case "F":
-        split[i] = "Friday";
-        break;
-    }
-  }
-  return split;
 }
 
 const USC_TIMEZONE = "America/Los_Angeles";
@@ -100,25 +90,22 @@ function meetingStatus(status: string | undefined): MeetingStatus | undefined {
  * Exact repeats (same course, section, weekday and times) are kept once, in first-appearance order.
  * A repeat can never be the first overlap when its first copy wasn't, so which class is reported is unchanged.
  */
-export function weeklyMeetings(data: Schedule | null | undefined): WeeklyMeeting[] {
-  if (!data?.Data?.length) {
-    return [];
-  }
+export function readWeeklySchedule(data: Schedule | null | undefined) {
   const meetings: WeeklyMeeting[] = [];
   const seen = new Map<string, WeeklyMeeting>();
-  for (const entry of data.Data) {
+  let incomplete = false;
+  for (const entry of data?.Data ?? []) {
     const day = formatScheduleDayInLosAngeles(entry.Start);
     const start = formatScheduleTimeInLosAngeles(entry.Start);
     const end = formatScheduleTimeInLosAngeles(entry.End);
-    if (!day || !start || !end) {
-      continue;
-    }
-    const [course, sectionName] = entry.Title.split(" ");
-    if (!course || !sectionName) {
+    // Keep all five digits, including leading zeroes, whether or not WebReg prints the registration suffix.
+    const title = entry.Title.trim().match(/^(.+?)\s+\(\s*(\d{5})\s*[A-Z]?\s*\)/i);
+    if (!day || !start || !end || start >= end || !title) {
+      incomplete = true;
       continue;
     }
     const status = meetingStatus(entry.Status);
-    const meeting: WeeklyMeeting = { course, section: sectionName.slice(1, -2), day, start, end };
+    const meeting: WeeklyMeeting = { course: title[1]!, section: title[2]!, day, start, end };
     if (status) {
       meeting.status = status;
     }
@@ -135,7 +122,11 @@ export function weeklyMeetings(data: Schedule | null | undefined): WeeklyMeeting
     seen.set(key, meeting);
     meetings.push(meeting);
   }
-  return meetings;
+  return { meetings, incomplete };
+}
+
+export function weeklyMeetings(data: Schedule | null | undefined) {
+  return readWeeklySchedule(data).meetings;
 }
 
 /** What a course-page section row says about itself. */
@@ -184,17 +175,16 @@ export function sectionRowValue(rows: HTMLElement[], label: "Section" | "Type" |
   const labelled = rows.find(
     (row) => row.querySelector(".table-headers-xsmall")?.textContent?.trim().replace(/:\s*$/, "") === label,
   );
-  if (labelled) {
-    return textWithBreaks(labelled)
+  const row = labelled ?? rows.find((element) => element.textContent?.trimStart().startsWith(`${label}:`));
+  if (row) {
+    const value = textWithBreaks(row).trimStart();
+    return (labelled ? value : value.slice(label.length + 1))
       .split(/\r?\n/)
       .map((line) => line.replace(/\s+/g, " ").trim())
       .filter(Boolean)
       .join("\n");
   }
-  return rows
-    .find((row) => (row.textContent ?? "").includes(`${label}:`))
-    ?.textContent?.replace(`${label}: `, "")
-    ?.trim();
+  return undefined;
 }
 
 /**
@@ -205,21 +195,34 @@ export function sectionRowName(rows: HTMLElement[]): string {
   return sectionRowValue(rows, "Section")?.replace(/\s+/g, "") ?? "";
 }
 
-/**
- * A section's meeting patterns, as raw text. WebReg prints one line per pattern in both the Time and Days cells
- * (e.g. "01:00pm-05:50pm" / "02:00pm-03:50pm" with "M" / "W"); line i of Time goes with line i of Days, the same
- * rule Final Exams uses. null when the cells don't pair up, so nothing is guessed. [] for no time (or TBA).
- */
-export function sectionMeetingLines(rows: HTMLElement[]): { time: string; days: string }[] | null {
-  const timeLines = (sectionRowValue(rows, "Time") ?? "").split("\n").filter(Boolean);
-  if (timeLines.length <= 1) {
-    return timeLines.map((time) => ({ time, days: sectionRowValue(rows, "Days") ?? "" }));
+export interface SectionMeeting {
+  days: string[];
+  time: { start: string; end: string };
+}
+
+/** Time and Days are parallel lists, one line per meeting. Keep provable conflicts even if one line is bad. */
+export function readSectionMeetings(rows: HTMLElement[], onError?: (error: Error) => void) {
+  const meetings: SectionMeeting[] = [];
+  const times = sectionRowValue(rows, "Time")?.split("\n").filter(Boolean) ?? [];
+  if (!times.length || times.every((time) => /^(TBA|TBD)$/i.test(time))) {
+    return { meetings, unreadable: false };
   }
-  const dayLines = (sectionRowValue(rows, "Days") ?? "").split("\n").filter(Boolean);
-  if (dayLines.length !== timeLines.length) {
-    return null;
+  const days = sectionRowValue(rows, "Days")?.split("\n").filter(Boolean) ?? [];
+  if (days.length !== times.length) {
+    return { meetings, unreadable: true };
   }
-  return timeLines.map((time, index) => ({ time, days: dayLines[index]! }));
+  for (const [index, rawTime] of times.entries()) {
+    try {
+      const time = /^TBD$/i.test(rawTime) ? null : parseTimeRange(rawTime);
+      const names = splitDays(days[index]);
+      if (time && names.length > 0) {
+        meetings.push({ days: names, time });
+      }
+    } catch (error) {
+      onError?.(error instanceof Error ? error : new Error("Unreadable section time"));
+    }
+  }
+  return { meetings, unreadable: meetings.length !== times.length };
 }
 
 /** Reads every field of a WebReg course-page `.section` element. Throws on a malformed time. */

@@ -12,6 +12,9 @@
 */
 @source not "../extension/fixtures";
 
+/* WebReg controls these Bootstrap states. Even a matching word in a comment can emit a global utility. */
+@source not inline("collapse visible invisible");
+
 /*
   Extension code that styles itself with inline styles, not Tailwind classes. Ordinary words in it
   ("collapse", "visible", "shadow", "ring", "transform", even in comments) would otherwise become utilities

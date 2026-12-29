@@ -40,6 +40,8 @@ const COURSE_SECTIONS = `<div class="course-header"><a class="course-title-inden
     ${sectionRow("clash", "30379 R", "Lab", "Th", "02:00pm-03:50pm")}
     ${sectionRow("tba", "29972 R", "Quiz", "", "TBA")}
     ${sectionRow("twice", "29980 R", "Lecture", "M<br>Th", "08:00am-09:20am<br>02:00pm-02:50pm")}
+    ${sectionRow("partial", "29981 R", "Lecture", "M<br>Th", "08:00am-09:20am<br>unknown")}
+    ${sectionRow("partial-clash", "29982 R", "Lecture", "M<br>Th", "unknown<br>02:00pm-02:50pm")}
   </div>
   <div class="course-header"><a class="course-title-indent">MATH-407: Probability</a></div>
   <div class="accordion-content-area">${sectionRow("mine", "39860 R", "Lecture", "TTh", "02:00pm-03:20pm")}</div>`;
@@ -331,9 +333,25 @@ test("every other status has its own message", async () => {
     "Couldn't tell which term this page is for.",
   );
   assert.equal(
-    statusMessage({ status: "ready", termId: "20271", schedule: { Data: [] }, meetings: [] }),
+    statusMessage({ status: "ready", termId: "20271", incomplete: false, meetings: [] }),
     "No classes on your calendar for this term yet.",
   );
+});
+
+test("an unreadable calendar isn't an empty week, and a partial calendar can only confirm conflicts", async (t) => {
+  const { mount } = await ready;
+  const bad = { ...ENTRIES[0]!, Start: "invalid date" };
+  const broken = await mount(t, { stored: { weekPreviewOpen: true }, entries: [bad] });
+  assert.match(broken.text(), /Couldn't load your calendar/);
+  assert.doesNotMatch(broken.text(), /No classes/);
+  await broken.unmount();
+  const partial = await mount(t, { stored: { weekPreviewOpen: true }, entries: [...ENTRIES, bad] });
+  assert.match(partial.text(), /Some calendar entries couldn't be read/);
+  await partial.hover("fits");
+  assert.deepEqual(partial.outlined(), ["fits:neutral"]);
+  assert.doesNotMatch(partial.hoverStatus(), /Fits/);
+  await partial.hover("clash");
+  assert.match(partial.hoverStatus(), /Overlaps MATH-407/);
 });
 
 test("the status line is always in the page, so screen readers announce changes to it", async (t) => {
@@ -417,7 +435,7 @@ test("dark mode: dark drawer and tab, with the frame in a light red that's reada
   const page = await mount(t, { darkMode: true });
   const tabStyle = page.q('button[aria-expanded="false"]')!.getAttribute("style") ?? "";
   assert.match(tabStyle, /background:\s*(#161616|rgb\(22, 22, 22\))/i);
-  assert.match(tabStyle, /border:\s*1px solid (#ff9a9a|rgb\(255, 154, 154\))/i);
+  assert.match(tabStyle, /border-color:\s*(#ff9a9a|rgb\(255, 154, 154\))/i);
   await page.act(() => dispatch(page.q('button[aria-expanded="false"]')!, "click"));
   assert.match(
     page.q('[data-testid="drawer-body"]')!.getAttribute("style") ?? "",
@@ -442,6 +460,7 @@ test("only WebReg course-search pages, only the top frame, only with the extensi
   assert.equal(shows("https://webreg.usc.edu/courses?DeptId=CSCI"), true);
   for (const href of [
     "https://webreg.usc.edu/CourseBin",
+    "https://webreg.usc.edu/CoursesArchive",
     "https://webreg.usc.edu/myCourseBin",
     "https://webreg.usc.edu/Calendar",
     "https://webreg.usc.edu/Departments",
@@ -554,6 +573,19 @@ test("a section with two meeting times shows both, and an overlap in either coun
   );
   assert.ok(page.kinds().includes("CSCI-104:preview"), "Monday fits");
   assert.ok(page.kinds().includes("CSCI-104:previewOverlap"), "Thursday overlaps");
+});
+
+test("a partially readable section never promises a fit, but still reports a known overlap", async (t) => {
+  const { mount } = await ready;
+  const page = await mount(t, { stored: { weekPreviewOpen: true } });
+  await page.hover("partial");
+  assert.deepEqual(page.outlined(), ["partial:neutral"]);
+  assert.doesNotMatch(page.hoverStatus(), /Fits/);
+  assert.match(page.note() ?? "", /couldn't check all meeting times/i);
+  await page.hover("partial-clash");
+  assert.deepEqual(page.outlined(), ["partial-clash:overlaps"]);
+  assert.match(page.hoverStatus(), /Overlaps MATH-407/);
+  assert.ok(page.kinds().includes("CSCI-104:previewOverlap"));
 });
 
 test("navigating to another page drops the previous page's hovered section", async (t) => {
@@ -779,9 +811,9 @@ test("fitDrawer keeps the drawer inside the window and at most about half its he
   assert.deepEqual(fitDrawer({ width: 1300, height: 400 }, 10), { width: 330, pxPerHour: 12, labelEvery: 3 });
   // A long day (8 AM to 10 PM) gets less room per hour.
   assert.equal(fitDrawer({ width: 1300, height: 860 }, 14).pxPerHour, 20);
-  // Narrow windows: 20px from each edge, but never narrower than 250px.
+  // Keep the 20px margins even in a narrow split-screen window.
   assert.equal(fitDrawer({ width: 320, height: 860 }, 10).width, 280);
-  assert.equal(fitDrawer({ width: 200, height: 860 }, 10).width, 250);
+  assert.equal(fitDrawer({ width: 200, height: 860 }, 10).width, 160);
 });
 
 test("the open drawer resizes with the window", async (t) => {
@@ -796,6 +828,8 @@ test("the open drawer resizes with the window", async (t) => {
   const fullHeight = blockHeight();
   await page.resize(300, 420);
   assert.match(section(), /width:\s*260px/);
+  assert.match(page.q('[data-testid="drawer-body"]')!.getAttribute("style") ?? "", /max-height:\s*calc\(50vh - 32px\)/);
+  assert.match(page.q('[data-course="MATH-407"]')!.title, /MATH-407 39860 · Tue 2:00–3:20 PM/);
   assert.ok(blockHeight() < fullHeight, `${blockHeight()} < ${fullHeight}`);
   await page.resize(1300, 860);
   assert.equal(blockHeight(), fullHeight);

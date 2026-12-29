@@ -1,15 +1,13 @@
 // Which WebReg course-page section the person is pointing at (or has tabbed into), for the week preview.
 // One delegated listener set on the document, so it keeps working when WebReg expands accordions or re-renders rows.
 import { useEffect, useState } from "react";
-import { parseDays, parseTimeRange } from "@/extension/courseBinScrape";
-import { sectionMeetingLines, sectionRowName, sectionRows, sectionRowValue } from "@/extension/weekSchedule";
-
-/** One meeting pattern of a section: these days, at this time. */
-export interface SectionMeeting {
-  /** Full weekday names. */
-  days: string[];
-  time: { start: string; end: string };
-}
+import {
+  readSectionMeetings,
+  type SectionMeeting,
+  sectionRowName,
+  sectionRows,
+  sectionRowValue,
+} from "@/extension/weekSchedule";
 
 /** A section row as the week preview shows it. */
 export interface HoveredSection {
@@ -30,15 +28,6 @@ export interface HoveredSectionOnPage extends HoveredSection {
 }
 
 const COURSE_CODE = /\b([A-Z]{2,5}-\d{2,4}[A-Z]?)\b/;
-const DAY_NAMES = {
-  MO: "Monday",
-  TU: "Tuesday",
-  WE: "Wednesday",
-  TH: "Thursday",
-  FR: "Friday",
-  SA: "Saturday",
-  SU: "Sunday",
-} as const satisfies Record<string, string>;
 
 /** The course code from the header WebReg puts just before a course's sections. */
 function courseCodeFor(section: Element): string {
@@ -48,42 +37,13 @@ function courseCodeFor(section: Element): string {
   return COURSE_CODE.exec(text)?.[1] ?? "";
 }
 
-/** Day codes like "MW", "TTh", "Sa"; [] for TBA or anything unrecognized (rather than guessing). */
-function readDays(value: string | undefined): string[] {
-  const names = new Map<string, string>(Object.entries(DAY_NAMES));
-  try {
-    return parseDays(value).map((code) => names.get(code) ?? "");
-  } catch {
-    return [];
-  }
-}
-
 export function describeSection(section: Element): HoveredSection {
   const rows = sectionRows(section);
-  const lines = sectionMeetingLines(rows);
-  const meetings: SectionMeeting[] = [];
-  let unreadable = lines === null;
-  for (const line of lines ?? []) {
-    let time: SectionMeeting["time"] | null = null;
-    try {
-      time = parseTimeRange(line.time);
-    } catch {
-      unreadable = true;
-      continue;
-    }
-    const days = readDays(line.days).filter(Boolean);
-    if (time && days.length > 0) {
-      meetings.push({ days, time });
-    } else if (time) {
-      unreadable = true;
-    }
-  }
   return {
     course: courseCodeFor(section),
     name: sectionRowName(rows),
     type: sectionRowValue(rows, "Type"),
-    meetings,
-    unreadable,
+    ...readSectionMeetings(rows),
   };
 }
 

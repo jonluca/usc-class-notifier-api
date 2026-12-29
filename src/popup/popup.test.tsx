@@ -1,13 +1,14 @@
 import assert from "node:assert/strict";
-import { createRequire, register } from "node:module";
+import { createRequire, registerHooks } from "node:module";
 import test from "node:test";
 import { pathToFileURL } from "node:url";
 
 // The popup imports its stylesheet; Node can't load CSS, so stub .css files as empty modules for this test.
-const cssStub = `export async function load(url, context, next) {
-  return url.endsWith(".css") ? { format: "module", source: "", shortCircuit: true } : next(url, context);
-}`;
-register(`data:text/javascript,${encodeURIComponent(cssStub)}`);
+registerHooks({
+  load(url, context, next) {
+    return url.endsWith(".css") ? { format: "module", source: "", shortCircuit: true } : next(url, context);
+  },
+});
 
 type StoredSetting = "extensionEnabled" | "showConflicts" | "showUnits" | "darkMode" | "showWeekPreview";
 type StoredSettings = Partial<Record<StoredSetting, boolean>> & { weekPreviewSide?: "left" | "right" };

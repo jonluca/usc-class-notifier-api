@@ -60,6 +60,8 @@ const WEEKDAY_DATE = {
   W: "2026-08-26",
   Th: "2026-08-27",
   F: "2026-08-28",
+  Sa: "2026-08-29",
+  Su: "2026-08-30",
 } as const satisfies Record<string, string>;
 function meeting(title: string, day: keyof typeof WEEKDAY_DATE, start: string, end: string, weekOffset = 0) {
   const toUtc = (hhmm: string) => {
@@ -203,6 +205,21 @@ test("a TBA lecture keeps the course title from turning orange", async (t) => {
   assert.ok(!title().classList.contains("overlaps"));
 });
 
+test("a course without lectures or conflicts never gets an orange title", async (t) => {
+  const { run, title } = await setUpDom(t);
+  run(
+    [
+      { title: "Free lab", sections: [LAB_F_12] },
+      { title: "No sections", sections: [] },
+    ],
+    {
+      Data: [meeting("WRIT-340 (66700R)", "M", "10:00", "11:50")],
+    },
+  );
+  assert.ok(!title(0).classList.contains("overlaps"));
+  assert.ok(!title(1).classList.contains("overlaps"));
+});
+
 test("an overlapping section without an Add button still counts toward the orange title", async (t) => {
   const { run, title } = await setUpDom(t);
   run([{ title: "CSCI 201", sections: [{ ...LECTURE_MW_10, button: "none" }] }], {
@@ -287,9 +304,8 @@ test("a calendar with no usable entries changes nothing on the page", async (t) 
   unchanged();
 });
 
-test("a calendar entry whose section number is empty matches every section as 'itself' (existing quirk)", async (t) => {
+test("a calendar entry with an empty section number is unusable", async (t) => {
   const { run, button } = await setUpDom(t);
-  // "(R)" leaves an empty section number, and every name starts with "", so it never reports an overlap.
   run([{ title: "CSCI 201", sections: [LECTURE_MW_10] }], {
     Data: [meeting("WRIT-340 (R)", "M", "10:00", "11:50")],
   });
@@ -378,4 +394,53 @@ test("one labelled line reads exactly like before (the label spans are left out)
     Data: [meeting("WRIT-340 (66700R)", "M", "10:00", "11:50")],
   });
   assert.equal(button("29902R")!.textContent, "Overlaps WRIT-340");
+});
+
+test("the course list recognizes weekends and never infers Tuesday or Thursday from TBA or TBD", async (t) => {
+  const { run, button } = await setUpDom(t);
+  const sections = ["Sa", "Su", "TBA", "TBD", "Tu/Th", "Th"].map((days, index) => ({
+    ...LECTURE_MW_10,
+    labelled: true,
+    section: `0140${index}R`,
+    days,
+  }));
+  run([{ title: "CSCI 201", sections }], {
+    Data: [
+      meeting("WRIT-340 (66700R)", "Sa", "10:00", "11:50"),
+      meeting("MATH-407 (39860R)", "Su", "10:00", "11:50"),
+      meeting("EE-109 (31200R)", "T", "10:00", "11:50"),
+    ],
+  });
+  assert.deepEqual(
+    sections.map(({ section }) => button(section)!.textContent),
+    ["Overlaps WRIT-340", "Overlaps MATH-407", "Add", "Add", "Overlaps EE-109", "Add"],
+  );
+});
+
+test("a known conflict still counts if another meeting can't be parsed", async (t) => {
+  const { run, button } = await setUpDom(t);
+  t.mock.method(console, "error", () => {});
+  const mixed = { ...LECTURE_MW_10, labelled: true, days: "M<br>Sa", time: "unknown<br>10:00-11:20am" };
+  run([{ title: "CSCI 201", sections: [mixed] }], { Data: [meeting("WRIT-340 (66700R)", "Sa", "10:00", "11:50")] });
+  assert.equal(button(mixed.section)!.textContent, "Overlaps WRIT-340");
+});
+
+test("hovering WebReg's own warnings leaves their text and value alone", async (t) => {
+  const { dom, run, $ } = await setUpDom(t);
+  run(
+    [{ title: "CSCI 201", sections: [LECTURE_MW_10] }],
+    {
+      Data: [meeting("WRIT-340 (66700R)", "M", "10:00", "11:50")],
+    },
+    (doc) => {
+      doc.body.insertAdjacentHTML(
+        "beforeend",
+        '<button class="warning" id="registration">Registration warning</button>',
+      );
+    },
+  );
+  const warning = dom.document.getElementById("registration")!;
+  $(warning).trigger("mouseenter");
+  assert.equal(warning.textContent, "Registration warning");
+  assert.equal(warning.getAttribute("value"), null);
 });

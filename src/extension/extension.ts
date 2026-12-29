@@ -2,7 +2,7 @@ import $ from "jquery";
 import { cleanupCoursePage, initCoursePage } from "@/extension/coursesPage";
 import { parseWebRegPage } from "@/extension/webRegPage";
 import type { Options } from "@/extension/utils";
-import { parseSchedule } from "@/extension/schedule";
+import { markScheduleOverlaps } from "@/extension/schedule";
 import { loadSchedule } from "@/extension/scheduleSource";
 import { ICS_EXPORT_BUTTON_CLASS, insertCalendarExportButton } from "@/extension/calendarExport";
 import { setDarkModeActive, shouldEnableDarkMode } from "@/extension/darkMode";
@@ -96,7 +96,7 @@ export const initExtension = (options: Options) => {
         loadSchedule().then((result) => {
           // A different term (another tab switched it) or an unreadable calendar marks nothing.
           if (currentInitialization === initializationId && result.status === "ready") {
-            parseSchedule(result.schedule);
+            markScheduleOverlaps(result.meetings);
           }
         });
       }

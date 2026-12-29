@@ -5,8 +5,8 @@
 // different term, this tab's fetch of /Calendar returns that other term's classes. Using them here would mark the
 // wrong overlaps, so a mismatch shows nothing instead (the same rule as CourseBinTermError for Final Exams).
 import { getCurrentTerm } from "@/extension/getCurrentTerm";
-import { parseScheduleDocument, type Schedule } from "@/extension/scheduleDocument";
-import { weeklyMeetings, type WeeklyMeeting } from "@/extension/weekSchedule";
+import { parseScheduleDocument } from "@/extension/scheduleDocument";
+import { readWeeklySchedule, type WeeklyMeeting } from "@/extension/weekSchedule";
 import { parseSemesterTerm } from "@/utils/semester";
 
 export const CALENDAR_URL = "https://webreg.usc.edu/Calendar";
@@ -15,7 +15,7 @@ export const CALENDAR_URL = "https://webreg.usc.edu/Calendar";
 export const CALENDAR_TIMEOUT_MS = 30_000;
 
 export type ScheduleLoad =
-  | { status: "ready"; termId: string; schedule: Schedule; meetings: WeeklyMeeting[] }
+  | { status: "ready"; termId: string; meetings: WeeklyMeeting[]; incomplete: boolean }
   /** The calendar came back for a different term than this tab shows (or for none we could read). */
   | { status: "termMismatch"; expectedTermId: string; fetchedTermId: string | undefined }
   | { status: "unavailable"; reason: "unknownTabTerm" | "requestFailed" | "unreadableCalendar" };
@@ -56,6 +56,25 @@ export function createBrowserScheduleSourceDeps(timeoutMs = CALENDAR_TIMEOUT_MS)
 
 export const browserScheduleSourceDeps = createBrowserScheduleSourceDeps();
 
+/** WebReg can replace the active term label without changing the course-search URL. */
+export function subscribeToScheduleTerm(notify: () => void) {
+  if (window.location.hostname !== "webreg.usc.edu") {
+    return () => {};
+  }
+  // Watch for a replaced tab as well as a text edit. Ignore changes to the course list and the drawer.
+  const label = () => document.getElementById("activeTermTab")?.textContent;
+  let previous = label();
+  const observer = new MutationObserver(() => {
+    const current = label();
+    if (current !== previous) {
+      previous = current;
+      notify();
+    }
+  });
+  observer.observe(document.body, { childList: true, characterData: true, subtree: true });
+  return () => observer.disconnect();
+}
+
 /** Fetches and checks the calendar once. Never rejects: every failure is a ScheduleLoad status. */
 export async function fetchSchedule(
   deps: ScheduleSourceDeps,
@@ -91,7 +110,11 @@ async function fetchAndCheck(deps: ScheduleSourceDeps, signal: AbortSignal): Pro
   if (!schedule) {
     return { status: "unavailable", reason: "unreadableCalendar" };
   }
-  return { status: "ready", termId: expectedTermId, schedule, meetings: weeklyMeetings(schedule) };
+  const { meetings, incomplete } = readWeeklySchedule(schedule);
+  if (incomplete && !meetings.length) {
+    return { status: "unavailable", reason: "unreadableCalendar" };
+  }
+  return { status: "ready", termId: expectedTermId, meetings, incomplete };
 }
 
 let pending: { key: string; load: Promise<ScheduleLoad>; controller: AbortController } | undefined;
@@ -115,6 +138,13 @@ export function loadSchedule(deps: ScheduleSourceDeps = browserScheduleSourceDep
     pending?.controller.abort();
     const controller = new AbortController();
     const load: Promise<ScheduleLoad> = fetchSchedule(deps, controller.signal).then((result) => {
+      // A late response can still arrive after abort, or before React has seen a new term.
+      if (controller.signal.aborted || currentPageKey(deps) !== key) {
+        if (pending?.load === load) {
+          pending = undefined;
+        }
+        return { status: "unavailable", reason: "requestFailed" };
+      }
       // A failed load isn't kept, so the next caller (e.g. a settings change) tries again instead of
       // showing "couldn't load" for the rest of the page.
       if (result.status === "unavailable" && pending?.load === load) {

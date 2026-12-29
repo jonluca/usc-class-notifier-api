@@ -1,12 +1,11 @@
 import type { Schedule } from "@/extension/scheduleDocument";
-import { parseTimeRange } from "@/extension/courseBinScrape";
 import {
   findOverlaps,
-  sectionMeetingLines,
+  readSectionMeetings,
   sectionRowName,
   sectionRowValue,
   sectionRows,
-  splitDays,
+  type WeeklyMeeting,
   weeklyMeetings,
 } from "@/extension/weekSchedule";
 import $ from "jquery";
@@ -50,7 +49,10 @@ function addConflictOverlay(row: HTMLElement, name: string) {
 }
 
 export function parseSchedule(data: Schedule) {
-  const meetings = weeklyMeetings(data);
+  markScheduleOverlaps(weeklyMeetings(data));
+}
+
+export function markScheduleOverlaps(meetings: WeeklyMeeting[]) {
   //bail if no classes
   if (meetings.length === 0) {
     return;
@@ -58,39 +60,25 @@ export function parseSchedule(data: Schedule) {
   //Iterate over every div. The layout of webreg is alternating divs for class name/code and then its content
   $(".accordion-content-area").each(function () {
     let doAllSectionsOverlap = true;
+    let hasOverlap = false;
     const sections = $(this).find(".section");
 
     sections.each(function () {
       try {
-        // Fields are read lazily, in this order, so a section stops being read as soon as its outcome is known.
         const rows = sectionRows(this);
-        const timeValue = sectionRowValue(rows, "Time");
-        let firstOverlap;
-        if (!timeValue?.includes("\n")) {
-          // One meeting pattern: exactly the original checks.
-          const time = parseTimeRange(timeValue);
-          if (!time) {
-            doAllSectionsOverlap = false;
-            return;
-          }
-          const days = splitDays(sectionRowValue(rows, "Days"));
-          const name = sectionRowName(rows);
-          [firstOverlap] = findOverlaps({ name, days, time, type: undefined }, meetings);
-        } else {
-          // Several patterns (one per line): an overlap with any of them counts. Unpairable cells aren't guessed.
-          const patterns = (sectionMeetingLines(rows) ?? [])
-            .map((line) => ({ days: splitDays(line.days), time: parseTimeRange(line.time) }))
-            .filter((pattern) => pattern.time !== null);
-          if (patterns.length === 0) {
-            doAllSectionsOverlap = false;
-            return;
-          }
-          const name = sectionRowName(rows);
-          firstOverlap = patterns
-            .flatMap(({ days, time }) => findOverlaps({ name, days, time, type: undefined }, meetings))
-            .sort((a, b) => meetings.indexOf(a) - meetings.indexOf(b))[0];
+        const { meetings: patterns } = readSectionMeetings(rows, (error) => console.error(error));
+        if (!patterns.length) {
+          doAllSectionsOverlap = false;
+          return;
         }
+        const name = sectionRowName(rows);
+        // Keep calendar order even when the first conflict is in a later line of the section.
+        const overlaps = new Set(
+          patterns.flatMap((pattern) => findOverlaps({ name, type: undefined, ...pattern }, meetings)),
+        );
+        const firstOverlap = meetings.find((meeting) => overlaps.has(meeting));
         if (firstOverlap) {
+          hasOverlap = true;
           addConflictOverlay(this, firstOverlap.course);
           return;
         }
@@ -102,11 +90,11 @@ export function parseSchedule(data: Schedule) {
         console.error(e);
       }
     });
-    if (doAllSectionsOverlap) {
+    if (hasOverlap && doAllSectionsOverlap) {
       insertAllOverlap(this);
     }
   });
-  $(".warning")
+  $(".usc-helper-conflict-button")
     .off(".usc-helper-conflict")
     .on("mouseenter.usc-helper-conflict", function () {
       // if it has the notify class, set the value to "Notify Me"

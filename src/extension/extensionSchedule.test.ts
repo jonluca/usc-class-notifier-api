@@ -33,7 +33,11 @@ async function setUp() {
   }>("linkedom");
   const { fakeBrowser } = await load<{ fakeBrowser: object }>("@webext-core/fake-browser");
   const dom = parseHTML("<!doctype html><html><head></head><body></body></html>");
-  const location = { href: "https://webreg.usc.edu/Courses?DeptId=CSCI", pathname: "/Courses" };
+  const location = {
+    href: "https://webreg.usc.edu/Courses?DeptId=CSCI",
+    pathname: "/Courses",
+    hostname: "webreg.usc.edu",
+  };
   Object.defineProperty(dom.window, "location", { configurable: true, value: location });
   Object.defineProperty(globalThis, "location", { configurable: true, value: location });
   // Browsers stringify elements as objects; LinkeDOM's markup strings confuse jQuery's array handling.
@@ -50,6 +54,7 @@ async function setUp() {
     Element: dom.window.Element,
     HTMLElement: dom.window.HTMLElement,
     DOMParser: dom.window.DOMParser,
+    MutationObserver: dom.window.MutationObserver,
     chrome: fakeBrowser,
     browser: fakeBrowser,
     fetch: async (_url: string, init?: RequestInit) => {
@@ -121,10 +126,30 @@ async function setUp() {
     location.href = "https://webreg.usc.edu/Courses?DeptId=CSCI";
     return result;
   };
-  return { run, navigateDuringLoad, settingsChange };
+  return { run, navigateDuringLoad, settingsChange, document: dom.document };
 }
 
 const ready = setUp();
+
+test("the schedule subscription notices same-URL term changes, ignores unrelated DOM edits and detaches", async () => {
+  const { document } = await ready;
+  document.body.innerHTML = COURSE_PAGE;
+  const { subscribeToScheduleTerm } = await import("@/extension/scheduleSource");
+  const terms: string[] = [];
+  const unsubscribe = subscribeToScheduleTerm(() =>
+    terms.push(document.getElementById("activeTermTab")!.textContent ?? ""),
+  );
+  document.querySelector("button")!.textContent = "Add Anyway";
+  await Promise.resolve();
+  document.getElementById("activeTermTab")!.textContent = "Fall 2026 Classes";
+  await Promise.resolve();
+  document.querySelector("li")!.innerHTML = '<a id="activeTermTab">Summer 2027 Classes</a>';
+  await Promise.resolve();
+  unsubscribe();
+  document.getElementById("activeTermTab")!.textContent = "Spring 2027 Classes";
+  await Promise.resolve();
+  assert.deepEqual(terms, ["Fall 2026 Classes", "Summer 2027 Classes"]);
+});
 
 test("same term: the overlapping lab is marked", async () => {
   const { run } = await ready;

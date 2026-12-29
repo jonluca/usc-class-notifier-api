@@ -200,6 +200,27 @@ test("an old page's failed load can't drop the newer page's load", async () => {
   assert.equal(requests, 2, "the MATH page's load is still shared after the CSCI one failed");
 });
 
+test("a late calendar for the previous term is discarded even when the URL is unchanged", async () => {
+  resetScheduleLoad();
+  at("https://webreg.usc.edu/Courses?DeptId=CSCI");
+  let term = "20271";
+  const { deps: d, fetches } = await deps({ currentTermId: () => term });
+  const stale = loadSchedule(d);
+  term = "20263";
+  assert.equal((await stale).status, "unavailable");
+  term = "20271";
+  assert.equal((await loadSchedule(d)).status, "ready");
+  assert.equal(fetches(), 2);
+});
+
+test("an aborted fetch can't deliver its results even if the response is already on the way", async () => {
+  resetScheduleLoad();
+  const { deps: d } = await deps();
+  const stale = loadSchedule(d);
+  resetScheduleLoad();
+  assert.equal((await stale).status, "unavailable");
+});
+
 test("a reset makes the next caller fetch again", async () => {
   resetScheduleLoad();
   at("https://webreg.usc.edu/Courses?DeptId=CSCI");

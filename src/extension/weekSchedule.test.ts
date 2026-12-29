@@ -179,18 +179,18 @@ test("findOverlaps: a class fully inside, or fully around, the section overlaps"
   assert.equal(findOverlaps(section({}), [meeting("A-1", "1", "Thursday", "13:00", "17:00")]).length, 1);
 });
 
-test("weeklyMeetings never merges different classes whose fields contain separator characters", () => {
+test("weeklyMeetings keeps five-digit section IDs with or without a registration suffix", () => {
   const meetings = weeklyMeetings({
     Data: [
-      entry("A|B (CXY", "2026-08-24T17:00:00Z", "2026-08-24T18:20:00Z"),
-      entry("A (B|CXY", "2026-08-24T17:00:00Z", "2026-08-24T18:20:00Z"),
+      entry("LAW-608  (03240)", "2026-08-24T17:00:00Z", "2026-08-24T18:20:00Z"),
+      entry("LAW-608 (03241 D)", "2026-08-24T17:00:00Z", "2026-08-24T18:20:00Z"),
     ],
   });
   assert.deepEqual(
     meetings.map((m) => [m.course, m.section]),
     [
-      ["A|B", "C"],
-      ["A", "B|C"],
+      ["LAW-608", "03240"],
+      ["LAW-608", "03241"],
     ],
   );
 });
