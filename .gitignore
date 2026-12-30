@@ -44,8 +44,6 @@ __pycache__/
 .vscode/launch.json
 **/public/serwist-*.js
 public/sitemap-0.xml
-public/sitemap.xml
-public/robots.txt
 public/workbox*
 scripts/*.txt
 .idea/dataSources

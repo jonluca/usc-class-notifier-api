@@ -1,0 +1,4 @@
+User-agent: *
+Disallow:
+
+Sitemap: https://usc.jonlu.ca/sitemap.xml
